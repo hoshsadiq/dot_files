@@ -9,9 +9,7 @@
 
 *no-commit*
 
-# AI agent working files.agents/
+# AI agent working files
 .agents/
 .cortexkit/
 .omo/
-AGENTS.md
-.cortexkit/
