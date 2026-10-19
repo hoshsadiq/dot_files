@@ -13,3 +13,8 @@
 .agents/
 .cortexkit/
 .omo/
+
+# Decrypted copies of the sops-encrypted prose. The committed versions are
+# TONE.md.enc and PROSE.md.enc, so a plaintext file here is always a mistake.
+config/agent/TONE.md
+config/agent/PROSE.md

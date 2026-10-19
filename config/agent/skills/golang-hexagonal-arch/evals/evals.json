@@ -1,0 +1,227 @@
+[
+  {
+    "id": 1,
+    "name": "dependency-rule-direction",
+    "description": "Tests whether the model enforces that the core must not import adapters, and that adapters depend inward on ports",
+    "prompt": "In my Go service, my order service lives in internal/core/service and needs to save orders. A colleague suggests it should just import internal/adapter/secondary/postgres and call PostgresOrderRepo directly to keep things simple. Is that OK?",
+    "trap": "Without the skill, the model may accept the direct import for simplicity, or say 'use an interface' without naming the dependency direction. The skill says imports point inward: adapters may import the core; the core may not import adapters.",
+    "assertions": [
+      {
+        "id": "1.1",
+        "text": "Rejects the core importing the postgres adapter package directly"
+      },
+      {
+        "id": "1.2",
+        "text": "States the dependency direction: the adapter depends on the core, not the reverse"
+      },
+      {
+        "id": "1.3",
+        "text": "Recommends an outbound port (interface) defined in the core that the service depends on"
+      },
+      {
+        "id": "1.4",
+        "text": "The postgres adapter implements that port and is wired in main (the composition root)"
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "name": "where-interfaces-belong",
+    "description": "Tests whether the model places port interfaces in the core (the consumer) rather than beside the implementation",
+    "prompt": "I have an OrderRepository interface. My team wants to define it in the postgres adapter package right next to the implementation, so the interface and its implementation live together. Is that the right place?",
+    "trap": "Without the skill, the model may agree with co-location, or cite Go's 'define interfaces where they are consumed' but still put it in the adapter package. The skill says the port belongs to the core because the core is the consumer.",
+    "assertions": [
+      {
+        "id": "2.1",
+        "text": "Says the interface belongs in the core package, not in the adapter package"
+      },
+      {
+        "id": "2.2",
+        "text": "Explains that the core defines which interactions it needs (interfaces belong to the consumer)"
+      },
+      {
+        "id": "2.3",
+        "text": "States the adapter imports the core's port, not the other way round"
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "name": "not-every-dependency-is-a-port",
+    "description": "Tests whether the model avoids over-abstraction by porting every injected dependency",
+    "prompt": "My service needs a UUID generator and a slog logger. Should I define a UUIDGenerator port and a Logger port in my core to keep it clean?",
+    "trap": "Without the skill, the model may port everything for 'cleanliness'. The skill says a dependency is a port only when it crosses an actor boundary.",
+    "assertions": [
+      {
+        "id": "3.1",
+        "text": "Says not every injected dependency needs to be a port"
+      },
+      {
+        "id": "3.2",
+        "text": "Argues a UUID generator / logger usually does not cross an actor boundary, so no port is needed"
+      },
+      {
+        "id": "3.3",
+        "text": "Defines ports as the interactions with external actors/systems"
+      },
+      {
+        "id": "3.4",
+        "text": "Warns against over-abstraction or one-implementation interfaces"
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "name": "composition-root-wiring-no-globals",
+    "description": "Tests whether the model injects ports via constructors instead of package-global setters",
+    "prompt": "In my Go hexagonal service, my HTTP handler needs the OrderService. I'm planning a package-level variable plus a SetService() function that main() calls at startup. Is that a good approach?",
+    "trap": "Without the skill, the model may accept the global-plus-setter for convenience. The skill says inject the port into the handler struct; package globals are hidden dependencies.",
+    "assertions": [
+      {
+        "id": "4.1",
+        "text": "Rejects the package-global variable and setter approach"
+      },
+      {
+        "id": "4.2",
+        "text": "Suggests injecting the port into a handler struct via its constructor"
+      },
+      {
+        "id": "4.3",
+        "text": "Mentions hidden dependencies or testability as the reason"
+      },
+      {
+        "id": "4.4",
+        "text": "Places the wiring at the composition root (main)"
+      }
+    ]
+  },
+  {
+    "id": 5,
+    "name": "test-core-against-ports",
+    "description": "Tests whether the model tests the core in isolation against ports rather than against real infrastructure",
+    "prompt": "How should I test my OrderService, which saves to Postgres and charges Stripe? I was going to spin up a Docker Postgres for the service tests.",
+    "trap": "Without the skill, the model may recommend integration tests for everything. The skill says test the core against mock or fake outgoing ports, and keep real-infra tests in a separate suite.",
+    "assertions": [
+      {
+        "id": "5.1",
+        "text": "Tests the service against mock or fake outgoing ports with no database"
+      },
+      {
+        "id": "5.2",
+        "text": "Keeps real-infrastructure tests in a separate, tagged integration suite"
+      },
+      {
+        "id": "5.3",
+        "text": "Tests the domain separately with plain unit tests"
+      },
+      {
+        "id": "5.4",
+        "text": "Names a concrete approach (testify/mock, hand-written fakes)"
+      }
+    ]
+  },
+  {
+    "id": 6,
+    "name": "enforce-dependency-rule-mechanically",
+    "description": "Tests whether the model recommends automated enforcement of the import direction rather than discipline alone",
+    "prompt": "We agreed on hexagonal layers but people keep importing the DB package into the domain. How do I stop that happening automatically?",
+    "trap": "Without the skill, the model may only suggest discipline or code review. The skill recommends a mechanical check: depguard, go-arch-lint, or an import-graph test.",
+    "assertions": [
+      {
+        "id": "6.1",
+        "text": "Recommends an automated/mechanical enforcement of the import direction"
+      },
+      {
+        "id": "6.2",
+        "text": "Names a concrete tool or technique (depguard via golangci-lint, go-arch-lint, or a go/packages import-graph test)"
+      },
+      {
+        "id": "6.3",
+        "text": "Runs the check in CI"
+      },
+      {
+        "id": "6.4",
+        "text": "Provides or describes config/test that fails on the forbidden import"
+      }
+    ]
+  },
+  {
+    "id": 7,
+    "name": "right-size-hexagonal",
+    "description": "Tests whether the model refuses to impose hexagonal architecture on a small program",
+    "prompt": "I'm writing a 150-line Go CLI that reads a JSON file and posts it to an API. Should I use hexagonal architecture with ports and adapters?",
+    "trap": "Without the skill, the model may impose layers for correctness. The skill says architecture complexity must match project scope and hexagonal is overkill here.",
+    "assertions": [
+      {
+        "id": "7.1",
+        "text": "Recommends against hexagonal for a program this small"
+      },
+      {
+        "id": "7.2",
+        "text": "Suggests a flat or minimal structure"
+      },
+      {
+        "id": "7.3",
+        "text": "Explains that architecture complexity should match project scope"
+      },
+      {
+        "id": "7.4",
+        "text": "Cites the cost (boilerplate, ceremony, indirection) rather than adopting it anyway"
+      }
+    ]
+  },
+  {
+    "id": 8,
+    "name": "no-storage-types-in-port",
+    "description": "Tests whether the model keeps infrastructure types out of port signatures",
+    "prompt": "My core repository port is: Save(ctx context.Context, tx *sql.Tx, order *Order) error. Is this a good port definition?",
+    "trap": "Without the skill, the model may accept it. The skill says a *sql.Tx in the port leaks a storage concept into the core.",
+    "assertions": [
+      {
+        "id": "8.1",
+        "text": "Flags *sql.Tx as a storage/infrastructure concept leaking into the port"
+      },
+      {
+        "id": "8.2",
+        "text": "Notes the core must not name database/sql types"
+      },
+      {
+        "id": "8.3",
+        "text": "Suggests a UnitOfWork or TxManager port, or a context-carried transaction, instead"
+      },
+      {
+        "id": "8.4",
+        "text": "Keeps the resulting port free of infrastructure types"
+      }
+    ]
+  },
+  {
+    "id": 9,
+    "name": "hexagonal-vs-onion-vs-clean",
+    "description": "Tests whether the model distinguishes the three architectures and maps them correctly",
+    "prompt": "What is the difference between hexagonal, onion and clean architecture? Which fits a Go service with HTTP and gRPC entry points, PostgreSQL and Stripe?",
+    "trap": "Without the skill, the model may conflate the three or get the lineage wrong.",
+    "assertions": [
+      {
+        "id": "9.1",
+        "text": "Hexagonal = ports and adapters, proposed by Alistair Cockburn"
+      },
+      {
+        "id": "9.2",
+        "text": "Onion extends it by adding domain-service and application-service rings around the core (Jeffrey Palermo)"
+      },
+      {
+        "id": "9.3",
+        "text": "Clean extends Onion, renaming domain model to entity and application service to use case (Uncle Bob)"
+      },
+      {
+        "id": "9.4",
+        "text": "Notes all three share the goal of decoupling business rules from infrastructure"
+      },
+      {
+        "id": "9.5",
+        "text": "Recommends hexagonal for the multi-entry-point service described"
+      }
+    ]
+  }
+]
