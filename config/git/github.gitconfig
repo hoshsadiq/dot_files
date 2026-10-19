@@ -1,0 +1,9 @@
+# GitHub SaaS — keep the GitHub noreply identity scoped to github.com remotes
+[user]
+	email = 600045+hoshsadiq@users.noreply.github.com
+	signingkey = 20D30E322003B1A4C3FC3073ED076FCAFECEFA92
+[commit]
+	gpgsign = true
+[credential "https://github.com"]
+	helper =
+	helper = !gh auth git-credential

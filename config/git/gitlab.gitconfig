@@ -1,0 +1,9 @@
+# gitlab.com — private commit email (Settings → Emails), keeps real address out of commit history
+[user]
+	email = 41937514-hoshyomo@users.noreply.gitlab.com
+	signingkey = 175FE16655F63C044AB68F5E2548BAB69B65ED2B
+[commit]
+	gpgsign = true
+[credential "https://gitlab.com"]
+	helper =
+	helper = !glab auth git-credential

@@ -8,4 +8,10 @@
 .idea-compl
 
 *no-commit*
-.omo
+
+# AI agent working files.agents/
+.agents/
+.cortexkit/
+.omo/
+AGENTS.md
+.cortexkit/
