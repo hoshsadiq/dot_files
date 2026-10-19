@@ -1,20 +1,45 @@
 {
-  "defaultModel": "claude-opus-4-7",
-  "defaultProvider": "anthropic",
+  "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
+  "defaultProvider": "openrouter",
   "enableInstallTelemetry": false,
   "enabledProviders": [
-    "anthropic"
+    "openrouter"
   ],
-  "lastChangelogVersion": "0.82.1",
-  "model": "claude-opus-4-6",
+  "extensions": [
+    "-builtin:mcp"
+  ],
+  "hideThinkingBlock": false,
+  "kendex": {
+    "extensionManager": {
+      "config": {
+        "@vanillagreen/pi-qol": {
+          "replaceFooter": false,
+          "statusline.enabled": false
+        }
+      }
+    }
+  },
+  "lastChangelogVersion": "1.3.0",
+  "model": "deepseek/deepseek-v4.1-flash-1017",
   "packages": [
     "npm:pi-auto-router",
-    "npm:pi-lean-ctx",
-    "npm:pi-agents-team",
-    "npm:@gotgenes/pi-anthropic-auth"
+    "npm:@gotgenes/pi-anthropic-auth",
+    "npm:@juicesharp/rpiv-todo",
+    "npm:@juicesharp/rpiv-ask-user-question",
+    "npm:pi-mcp-adapter",
+    "npm:pi-web-access",
+    "npm:@vanillagreen/pi-qol",
+    "npm:@sting8k/pi-droid-styling",
+    "npm:pi-vimotion",
+    "npm:@cortexkit/pi-magic-context",
+    "npm:pi-undo-redo",
+    "npm:pi-sessions",
+    "npm:pi-subagents@0.75.0",
+    "../../workspace/pi-sidebar-tui"
   ],
-  "provider": "anthropic",
-  "theme": "catppuccin-mocha",
+  "provider": "openrouter",
+  "theme": "catppuccin-latte",
+  "tuiMode": "fullscreen",
   "warnings": {
     "anthropicExtraUsage": false
   }
