@@ -3,43 +3,43 @@ Routing table:
 AlarmKit:
 
 - Keywords: AlarmKit, AlarmManager, schedule, countdown, NSAlarmKitUsageDescription
-- Use: docs/SwiftUI-AlarmKit-Integration.md
+- Use: ../apple-docs/docs/SwiftUI-AlarmKit-Integration.md
 
 Liquid Glass:
 
 - Keywords: glassEffect, GlassEffectContainer, UIGlassEffect, widgetRenderingMode
 - Use:
-  - SwiftUI: docs/SwiftUI-Implementing-Liquid-Glass-Design.md
-  - UIKit: docs/UIKit-Implementing-Liquid-Glass-Design.md
-  - Widgets: docs/WidgetKit-Implementing-Liquid-Glass-Design.md
-  - AppKit: docs/AppKit-Implementing-Liquid-Glass-Design.md
+  - SwiftUI: ../apple-docs/docs/SwiftUI-Implementing-Liquid-Glass-Design.md
+  - UIKit: ../apple-docs/docs/UIKit-Implementing-Liquid-Glass-Design.md
+  - Widgets: ../apple-docs/docs/WidgetKit-Implementing-Liquid-Glass-Design.md
+  - AppKit: ../apple-docs/docs/AppKit-Implementing-Liquid-Glass-Design.md
 
 WebKit in SwiftUI:
 
 - Keywords: WebView, WebPage, callJavaScript, NavigationDeciding
-- Use: docs/SwiftUI-WebKit-Integration.md
+- Use: ../apple-docs/docs/SwiftUI-WebKit-Integration.md
 
 SwiftData inheritance:
 
 - Keywords: @Model, subclass, base class, #Predicate, "is" filtering
-- Use: docs/SwiftData-Class-Inheritance.md
+- Use: ../apple-docs/docs/SwiftData-Class-Inheritance.md
 
 Swift performance primitives:
 
 - Keywords: InlineArray, Span, MutableSpan
-- Use: docs/Swift-InlineArray-Span.md
+- Use: ../apple-docs/docs/Swift-InlineArray-Span.md
 
 SwiftUI toolbar:
 
 - Keywords: toolbar(id:), ToolbarItem(id:), DefaultToolbarItem, searchToolbarBehavior
-- Use: docs/SwiftUI-New-Toolbar-Features.md
+- Use: ../apple-docs/docs/SwiftUI-New-Toolbar-Features.md
 
 Styled text editing:
 
 - Keywords: AttributedString, TextEditor(text:selection:), AttributedTextSelection
-- Use: docs/SwiftUI-Styled-Text-Editing.md
+- Use: ../apple-docs/docs/SwiftUI-Styled-Text-Editing.md
 
 visionOS widgets:
 
 - Keywords: supportedMountingStyles, widgetTexture, levelOfDetail, systemExtraLargePortrait
-- Use: docs/Widgets-for-visionOS.md
+- Use: ../apple-docs/docs/Widgets-for-visionOS.md

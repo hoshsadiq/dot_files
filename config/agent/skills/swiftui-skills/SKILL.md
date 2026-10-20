@@ -15,11 +15,13 @@ metadata:
 
 ## What this is
 
-A packaged set of Apple-authored AdditionalDocumentation shipped inside Xcode, plus prompts that enforce Apple-native patterns and reduce hallucinations for developer-focused coding workflows.
+Prompts that enforce Apple-native patterns and reduce hallucinations for SwiftUI work. The Apple documentation they cite is extracted from the installed Xcode by the `apple-docs` skill.
 
 ## Source of truth
 
-All factual claims and APIs must be grounded in files under `/docs`.
+All factual claims and APIs must be grounded in the files under `apple-docs/docs/`. The
+paths in `prompts/router.md` are written relative to this directory, so `../apple-docs/docs/`
+resolves to that set.
 
 ## How to use
 
@@ -29,24 +31,15 @@ All factual claims and APIs must be grounded in files under `/docs`.
 
 ## Setup check
 
-If the `docs/` folder is empty or contains no `.md` files, the Xcode documentation has not been extracted yet.
-Tell the user to run the setup script from the installed skill directory:
+The documentation these prompts cite lives in the `apple-docs` skill, not here. If
+`~/.agents/skills/apple-docs/docs/` has no `.md` files, nothing was extracted from Xcode
+yet. Run:
 
 ```
-# Shared agent install
-~/.agents/skills/swiftui-skills/setup.sh
-
-# OpenClaw shared install
-~/.openclaw/skills/swiftui-skills/setup.sh
-
-# OpenClaw workspace install
-./skills/swiftui-skills/setup.sh
-
-# Project-local agent install
-./.agents/skills/swiftui-skills/setup.sh
+~/.agents/skills/apple-docs/extract-docs.sh
 ```
 
-Do not proceed with SwiftUI guidance until docs are available.
+Do not give SwiftUI guidance until those docs are available.
 
 ## Non-negotiables
 

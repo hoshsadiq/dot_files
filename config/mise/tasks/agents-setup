@@ -37,12 +37,12 @@ if command -v gcx >/dev/null 2>&1; then
     || echo "warn: gcx skills install failed" >&2
 fi
 
-# swiftui-skills is the prompt bundle only. Its 20 reference docs are Apple's, copied
-# out of the installed Xcode, so they are generated here rather than committed.
-SWIFTUI_DOCS="$AGENT_DIR/skills/swiftui-skills/docs"
-if [ -x "$AGENT_DIR/skills/swiftui-skills/setup.sh" ] && [ -z "$(ls -A "$SWIFTUI_DOCS" 2>/dev/null)" ]; then
-  "$AGENT_DIR/skills/swiftui-skills/setup.sh" >/dev/null 2>&1 \
-    || echo "warn: swiftui-skills docs not extracted (Xcode missing?)" >&2
+# apple-docs is Apple's AdditionalDocumentation, copied out of the installed Xcode, so it
+# is generated here rather than committed.
+APPLE_DOCS_SKILL="$AGENT_DIR/skills/apple-docs"
+if [[ -x "$APPLE_DOCS_SKILL/extract-docs.sh" ]]; then
+  "$APPLE_DOCS_SKILL/extract-docs.sh" >/dev/null 2>&1 \
+    || echo "warn: apple-docs not extracted (Xcode missing?)" >&2
 fi
 
 ln -sfn "$AGENT_DIR/skills" "$HUB/skills"
