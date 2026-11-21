@@ -22,6 +22,7 @@ agento11y/
 agento11y-instrument/
 agento11y-prod-setup/
 agento11y-test-starter/
+cargo-workflows/
 copywriting-cta/
 copywriting-hooks/
 copywriting-prose-creator/
@@ -29,6 +30,7 @@ copywriting-tone-of-voice-creator/
 create-dashboard/
 debug-with-grafana/
 diagnose-entity-graph/
+ffi-error-progress-cancel/
 gcx/
 gcx-demo/
 gcx-observability/
@@ -50,7 +52,8 @@ golang-google-wire/
 golang-gopls/
 golang-graphql/
 golang-grpc/
-golang-how-to/
+# golang-how-to/ is ignored in .git/info/exclude instead: pi reads
+# .gitignore inside a skills dir and would hide the Go router.
 golang-lint/
 golang-modernize/
 golang-naming/
@@ -86,6 +89,7 @@ investigate-alert/
 lateral-thinking/
 linkedin-ghostwriting/
 manage-dashboards/
+memory-model/
 oncall-triage/
 prek/
 press-release-writer/
@@ -122,6 +126,55 @@ python-release-management/
 python-security/
 python-testing/
 python-web-apps/
+# rust-how-to/ is deliberately absent: it is our own router, so it is committed.
+rust-allocators/
+rust-android-build/
+rust-anything/
+rust-async-internals/
+rust-borrow-semantics/
+rust-callback-bounds/
+rust-cli/
+rust-code-style/
+rust-compiler-errors/
+rust-copy-on-write/
+rust-crate-architecture/
+rust-crate-release/
+rust-cross-compilation/
+rust-cxx/
+rust-database/
+rust-debugging/
+rust-discipline/
+rust-embedded-no-std/
+rust-error-handling/
+rust-event-loop-state/
+rust-hot-path/
+rust-idiom/
+rust-ios-build/
+rust-iterator-impl/
+rust-jni/
+rust-lints/
+rust-macros/
+rust-native-linking/
+rust-networking/
+rust-observability/
+rust-panic-safety/
+rust-pattern-semantics/
+rust-performance/
+rust-pin-projection/
+rust-port/
+rust-pyo3/
+rust-review/
+rust-sanitizers-miri/
+rust-security/
+rust-send-sync/
+rust-serde/
+rust-swift-ffi/
+rust-tdd/
+rust-test-tools/
+rust-type-erasure/
+rust-unsafe/
+rust-variance/
+rust-wasm/
 scaffold-project/
 setup-gcx/
 slo-check-status/
@@ -133,6 +186,8 @@ synth-check-status/
 synth-investigate-check/
 synth-manage-checks/
 technical-article-writer/
+uniffi-boundary/
+uniffi-packaging-versioning/
 
 # Extracted from the installed Xcode by apple-docs/extract-docs.sh, never committed.
 apple-docs/docs/

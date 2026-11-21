@@ -723,6 +723,326 @@
       "path": "skills/technical-article-writer",
       "ref": "123cb155f5ab5751fc13c8027fbfa5eb0d3773c6",
       "headB64": "LS0tCm5hbWU6IHRlY2huaWNhbC1hcnRpY2xlLXdyaXRlcgpkZXNjcmlwdGlvbjogIldyaXRlIHRlY2huaWNhbCBhcnRpY2xlcyBhbmQgYmxvZyBwb3N0cyBmb3IgZGV2ZWxvcGVyIGF1ZGllbmNlcyDigJQgdHV0b3JpYWxzLCBleHBsYWluZXJzLCBiZW5jaG1hcmtzLCBidWcgaHVudHMsIHBvc3Rtb3J0ZW1zLCBhbmQgJ3dlIHJld3JvdGUgaXQgaW4gWCcgcG9zdHMg4oCUIHdpdGggdGl0bGUgdmFyaWFudHMgYW5kIGRldmVsb3Blci1ncmFkZSBhcnRpY2xlIHN0cnVjdHVyZS4gVXNlIHdoZW5ldmVyIHRoZSB1c2VyIGFza3MgdG8gd3JpdGUgYSBibG9nIHBvc3QsIHRlY2huaWNhbCBhcnRpY2xlLCBkZXYudG8gb3IgTWVkaXVtIHBvc3QsIG9yIGFueSBsb25nLWZvcm0gdGVjaG5pY2FsIGNvbnRlbnQsIGluY2x1ZGluZyAnd3JpdGUgYWJvdXQgW3RlY2huaWNhbCB0b3BpY10nLCAndHVybiB0aGlzIGludG8gYSBibG9nIHBvc3QnLCBvciAnSSB3YW50IHRvIHB1Ymxpc2ggc29tZXRoaW5nIGFib3V0IFgnLCBldmVuIHdpdGhvdXQgbmFtaW5nIGEgZm9ybWF0LiBEbyBOT1QgdXNlIGZvciBuZXdzbGV0dGVyIG9yIFN1YnN0YWNrIGlzc3VlcyDigJQgdXNlIHNhbWJlci9jYy1za2lsbHNAc3Vic3RhY2stZ2hvc3R3cml0aW5nIGluc3RlYWQuIERvIE5PVCB1c2UgZm9yIGNvZGlmeWluZyBhbiBhdXRob3IncyB2b2ljZSDigJQgdXNlIHNhbWJlci9jYy1za2lsbHNAY29weXdyaXRpbmctcHJvc2UtY3JlYXRvciBpbnN0ZWFkLiIKdXNlci1pbnZvY2FibGU6IHRydWUKbGljZW5zZTogTUlUCmNvbXBhdGliaWxpdHk6IERlc2lnbmVkIGZvciBDbGF1ZGUgb3Igc2ltaWxhciBBSSBhZ2VudHMuCm1ldGFkYXRhOgogIGF1dGhvcjogc2FtYmVyCiAgdmVyc2lvbjogIjEuMy4yIgogIG9wZW5jbGF3OgogICAgZW1vamk6ICLwn5OdIgogICAgaG9tZXBhZ2U6IGh0dHBzOi8vZ2l0aHViLmNvbS9zYW1iZXIvY2Mtc2tpbGxzCmFsbG93ZWQtdG9vbHM6IFJlYWQgRWRpdCBXcml0ZSBHbG9iIEdyZXAgQWdlbnQgV2ViRmV0Y2ggV2ViU2VhcmNoIEFza1VzZXJRdWVzdGlvbgotLS0KCg=="
+    },
+    {
+      "name": "cargo-workflows",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/cargo-workflows",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "ffi-error-progress-cancel",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/ffi-error-progress-cancel",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "memory-model",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/memory-model",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-allocators",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-allocators",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-android-build",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-android-build",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-async-internals",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-async-internals",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-borrow-semantics",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-borrow-semantics",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-callback-bounds",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-callback-bounds",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-cli",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-cli",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-code-style",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-code-style",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-compiler-errors",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-compiler-errors",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-copy-on-write",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-copy-on-write",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-crate-architecture",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-crate-architecture",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-crate-release",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-crate-release",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-cross-compilation",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-cross-compilation",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-cxx",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-cxx",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-database",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-database",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-debugging",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-debugging",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-discipline",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-discipline",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-embedded-no-std",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-embedded-no-std",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-error-handling",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-error-handling",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-event-loop-state",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-event-loop-state",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-hot-path",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-hot-path",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-ios-build",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-ios-build",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-iterator-impl",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-iterator-impl",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-jni",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-jni",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-lints",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-lints",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-macros",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-macros",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-native-linking",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-native-linking",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-networking",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-networking",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-observability",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-observability",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-panic-safety",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-panic-safety",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-pattern-semantics",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-pattern-semantics",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-performance",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-performance",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-pin-projection",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-pin-projection",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-port",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-port",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-pyo3",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-pyo3",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-review",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-review",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-sanitizers-miri",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-sanitizers-miri",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-security",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-security",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-send-sync",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-send-sync",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-serde",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-serde",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-swift-ffi",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-swift-ffi",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-tdd",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-tdd",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-test-tools",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-test-tools",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-type-erasure",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-type-erasure",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-unsafe",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-unsafe",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-variance",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-variance",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-wasm",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/rust-wasm",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "uniffi-boundary",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/uniffi-boundary",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "uniffi-packaging-versioning",
+      "repo": "https://github.com/po4yka/rust-skills",
+      "path": "skills/uniffi-packaging-versioning",
+      "ref": "refs/tags/v0.5.0"
+    },
+    {
+      "name": "rust-anything",
+      "repo": "https://github.com/erkamyaman/rust-anything",
+      "path": "skills/rust-anything",
+      "ref": "v2.0.2",
+      "headB64": "LS0tCm5hbWU6IHJ1c3QtYW55dGhpbmcKZGVzY3JpcHRpb246IFBvcnQgVHlwZVNjcmlwdC9KYXZhU2NyaXB0LCBQeXRob24sIEMsIEdvLCBSdWJ5IG9yIEphdmEgdG8gUnVzdCB3aXRoIHRoZSBydXN0LWFueXRoaW5nIENMSSBvciBNQ1AgdG9vbHMsIGZyb20gb25lIGhvdCBmdW5jdGlvbiB1cCB0byBhIHdob2xlIGFwcCByZXdyaXR0ZW4gYXMgYSBwdXJlIFJ1c3QgYXBwIC0gcHJvZmlsZSwgcGxhbiwgYnJpZGdlIG9uZSB1bml0IGF0IGEgdGltZSwgcmVjb3JkIHRoZSBvcmlnaW5hbCdzIGJlaGF2aW9yLCBwb3J0LCBkaWZmLCBiZW5jaCwgc2hhZG93IGFuZCBnYXRlOyBiYXRjaCBob3QgbG9vcHMgc28gdGhleSBydW4gaW4gUnVzdCBvbiBhbGwgY29yZXMuIFVzZSB3aGVuIGFza2VkIHRvIHJld3JpdGUsIHBvcnQgb3IgbWlncmF0ZSBjb2RlIG9yIGFuIGFwcCB0byBSdXN0LCB0byBwbGFuIHN1Y2ggYSBtaWdyYXRpb24sIG9yIHRvIG1ha2Ugc2xvdyBjb2RlIGZhc3RlciB3aXRoIFJ1c3QuCi0tLQoK"
+    },
+    {
+      "name": "rust-idiom",
+      "repo": "https://github.com/leonardomso/rust-skills",
+      "path": ".",
+      "ref": "fd2a861ab0406a4ac536a55274d14ea6fd1ca9c9",
+      "headB64": "LS0tCm5hbWU6IHJ1c3QtaWRpb20KZGVzY3JpcHRpb246ICJJZGlvbWF0aWMgUnVzdCBydWxlIGJhbmssIDI2NSBydWxlcyBhY3Jvc3MgMjYgY2F0ZWdvcmllczogbmFtaW5nLCBidWlsZGVyIGFuZCBuZXd0eXBlIHBhdHRlcm5zLCBtdXN0X3VzZSwgc2VhbGVkIHRyYWl0cywgcGFyc2UtZG9udC12YWxpZGF0ZSwgQ293LCBpdGVyYXRvciBjaG9pY2UsIHNlcmRlLCBtYWNyb3MsIHBhdHRlcm4gbWF0Y2hpbmcsIGNsb3N1cmVzLCBudW1lcmljIHNhZmV0eSBhbmQgYW50aS1wYXR0ZXJucyBzdWNoIGFzIHVud3JhcCBhYnVzZSBhbmQgZXhjZXNzaXZlIGNsb25lLiBSZWFkIGEgcnVsZSBmcm9tIHJ1bGVzLyB3aGVuIGRlY2lkaW5nIGhvdyBpZGlvbWF0aWMgUnVzdCBzaG91bGQgbG9vaywgd2hlbiByZXZpZXdpbmcgc3R5bGUsIG9yIHdoZW4gdGhlIHJ1c3QtaG93LXRvIHJvdXRlciBzZW5kcyBzdHlsZSBxdWVzdGlvbnMgaGVyZS4gVGhpcyBza2lsbCBvd25zIHRhc3RlIGFuZCBpZGlvbTsgcnVzdC1ob3ctdG8gYW5kIHRoZSBydXN0LSogc2tpbGxzIG93biBjb21waWxlciBtZWNoYW5pY3MsIGFzeW5jIGludGVybmFscywgdW5zYWZlIHJldmlldywgdG9vbGluZyBhbmQgYnVpbGQgd29ya2Zsb3dzLiIKbGljZW5zZTogTUlUCm1ldGFkYXRhOgogIHZlbmRvcmVkLWZyb206IGh0dHBzOi8vZ2l0aHViLmNvbS9sZW9uYXJkb21zby9ydXN0LXNraWxscwogIHZlbmRvcmVkLXBhdGg6IC4KICB2ZW5kb3JlZC1yZWY6IGZkMmE4NjFhYjA0MDZhNGFjNTM2YTU1Mjc0ZDE0ZWE2ZmQxY2E5YzkKICB1cHN0cmVhbS1uYW1lOiBydXN0LXNraWxscwogIHJ1bGVzOiAyNjUKLS0tCgo="
     }
   ]
 }
