@@ -11,7 +11,15 @@ config/tmux/plugins
 .juggler/
 .playwright-mcp/
 
+# One directory per agent worktree.
+.worktrees/
+
+# Karabiner writes a dated snapshot of karabiner.json on every settings change.
+config/karabiner/automatic_backups/
+
 # Local tooling leftovers
+# bin/travel is compiled from tools/travel on demand.
+bin/travel
 __pycache__/
 package.json
 package-lock.json
