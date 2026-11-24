@@ -4,28 +4,69 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 	"text/tabwriter"
 )
 
+// scanOptions narrows what a scan covers. Sources names the engines to ask; fli
+// is the price of record and kiwi adds self-transfer combinations.
+type scanOptions struct {
+	only    string
+	lengths []int
+	sources []string
+}
+
+func (o scanOptions) has(source string) bool {
+	for _, name := range o.sources {
+		if name == source {
+			return true
+		}
+	}
+	return false
+}
+
 // scanTrip prices every candidate destination of a trip and returns what it saw.
 // Nothing is written here, so callers decide whether to persist the result.
-func scanTrip(trip Trip, only string, onlyLengths []int) ([]Observation, error) {
-	sweep := onlyLengths
+func scanTrip(trip Trip, opt scanOptions) ([]Observation, error) {
+	sweep := opt.lengths
 	if len(sweep) == 0 {
 		sweep = lengths(trip.DaysFrom, trip.DaysTo)
 	}
 	var out []Observation
 	for _, destination := range trip.Destinations {
-		if only != "" && destination != only {
+		if opt.only != "" && destination != opt.only {
 			continue
 		}
-		obs, err := scanDestination(trip, destination, sweep)
+		found, err := scanOne(trip, destination, sweep, opt)
+		out = append(out, found...)
 		if err != nil {
 			return out, err
 		}
-		out = append(out, *obs)
 	}
 	return out, nil
+}
+
+// scanOne queries one destination across the requested engines. A failing
+// secondary engine is reported but does not discard the primary result.
+func scanOne(trip Trip, destination string, sweep []int, opt scanOptions) ([]Observation, error) {
+	var out []Observation
+	var firstErr error
+	if opt.has("fli") {
+		obs, err := scanDestination(trip, destination, sweep)
+		if err != nil {
+			firstErr = err
+		} else {
+			out = append(out, *obs)
+		}
+	}
+	if opt.has("kiwi") {
+		if obs, err := kiwiCheapest(trip, destination); err != nil {
+			fmt.Fprintf(os.Stderr, "kiwi %s: %v\n", destination, err)
+		} else if obs != nil {
+			out = append(out, *obs)
+		}
+	}
+	return out, firstErr
 }
 
 // scanDestination keeps the cheapest (date, length) pair across the swept
@@ -76,6 +117,7 @@ func cmdScan(args []string) error {
 	tripName := set.String("trip", "", "trip to scan")
 	only := set.String("dest", "", "price a single destination")
 	days := set.String("days", "", "override the trip's length range")
+	sources := set.String("sources", "fli,kiwi", "engines to ask, comma separated")
 	if err := set.Parse(args); err != nil {
 		return err
 	}
@@ -87,7 +129,9 @@ func cmdScan(args []string) error {
 	if err != nil {
 		return err
 	}
-	observations, err := scanTrip(trip, splitFirst(*only), sweep)
+	observations, err := scanTrip(trip, scanOptions{
+		only: splitFirst(*only), lengths: sweep, sources: splitListCSV(*sources),
+	})
 	if err != nil {
 		return persist(observations)
 	}
@@ -119,13 +163,25 @@ func splitFirst(value string) string {
 
 func printObservations(observations []Observation) {
 	out := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(out, "DEST\tDEPART\tDAYS\tPRICE\tCHANGE")
+	fmt.Fprintln(out, "DEST\tSOURCE\tDEPART\tDAYS\tPRICE\tCHANGE")
 	for _, obs := range observations {
-		fmt.Fprintf(out, "%s\t%s\t%d\t%s %.0f\t%s\n",
-			obs.Destination, obs.BestDate, obs.BestDays, obs.Currency, obs.Price,
+		fmt.Fprintf(out, "%s\t%s\t%s\t%d\t%s %.0f\t%s\n",
+			obs.Destination, obs.Source, obs.BestDate, obs.BestDays, obs.Currency, obs.Price,
 			deltaNote(obs, historyFor(obs)))
 	}
 	out.Flush()
+}
+
+// splitListCSV keeps dashes and dots, unlike splitList which upper-cases codes.
+func splitListCSV(value string) []string {
+	var out []string
+	for _, part := range strings.Split(value, ",") {
+		part = strings.ToLower(strings.TrimSpace(part))
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 // historyFor loads the series a new observation should be judged against.

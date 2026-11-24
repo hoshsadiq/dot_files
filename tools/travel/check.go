@@ -11,7 +11,7 @@ import (
 // checkTrip re-scans one trip and reports what moved. The threshold is the
 // drop, in percent, that is worth waking someone for.
 func checkTrip(trip Trip, threshold float64) ([]string, error) {
-	observations, err := scanTrip(trip, "", nil)
+	observations, err := scanTrip(trip, scanOptions{sources: splitListCSV("fli,kiwi")})
 	if err != nil {
 		return nil, err
 	}
