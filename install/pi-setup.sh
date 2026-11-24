@@ -19,6 +19,19 @@ else
   ln -sfn "$PI_CONFIG/agent/settings.json" "$PI_DIR/agent/settings.json"
 fi
 
+# mcp.json holds the server list, so it lives in the repo for the same reason.
+# A real file from before the move is copied in once, so its servers survive.
+if [ -e "$PI_DIR/agent/mcp.json" ] && [ ! -L "$PI_DIR/agent/mcp.json" ]; then
+  if [ -e "$PI_CONFIG/agent/mcp.json" ]; then
+    echo "warn: $PI_DIR/agent/mcp.json is a real file, leaving it alone" >&2
+  else
+    cp "$PI_DIR/agent/mcp.json" "$PI_CONFIG/agent/mcp.json"
+  fi
+fi
+if [ ! -e "$PI_DIR/agent/mcp.json" ] || [ -L "$PI_DIR/agent/mcp.json" ]; then
+  ln -sfn "$PI_CONFIG/agent/mcp.json" "$PI_DIR/agent/mcp.json"
+fi
+
 # pi-subagents role profiles: pi-specific frontmatter, so they live here rather
 # than in the shared ~/.agents hub
 for file in "$PI_CONFIG"/agent/agents/*.md; do

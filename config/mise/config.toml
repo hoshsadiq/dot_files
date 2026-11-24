@@ -507,3 +507,18 @@ fetch_remote_versions_timeout = "30s"
 # File tasks live in the repo so they are versioned with the rest of the config;
 # the default dir is kept so ad-hoc tasks in ~/.config/mise/tasks still work.
 includes = [".config/mise/tasks", "dot_files/config/mise/tasks"]
+
+# Flight research. These are launched as MCP servers from whatever directory a
+# pi session sits in, so they belong here and not in a repo-local mise.toml.
+# fli-mcp lives in the mcp extra. fli also imports click that it never
+# declares, and typer 0.29 dropped it too, so --with adds it back.
+[tools."pipx:flights"]
+version = "0.9.0"
+extras = "mcp"
+uvx_args = "--with click"
+
+# itamx publishes no releases, so the ref is a commit sha. The mcp extra carries
+# fastmcp, which the itamx-mcp entry point imports.
+[tools."pipx:git+https://github.com/YogevKr/itamx"]
+version = "40e0c38db9750f545a9ce693d21b6d0d91bda9cd"
+extras = "mcp"
