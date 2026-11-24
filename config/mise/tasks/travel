@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#MISE description="Build and run the travel CLI"
+#USAGE arg "[args]" var=#true help="Arguments passed to travel"
+
+# One task for build and run, so `mise run travel -- scan --trip x` passes
+# arguments through. The binary is rebuilt only when a Go source is newer.
+
+set -euo pipefail
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
+src="$root/tools/travel"
+binary="$root/bin/travel"
+
+needs_build=false
+if [ ! -x "$binary" ]; then
+  needs_build=true
+elif [ -n "$(find "$src" -name '*.go' -newer "$binary" -print -quit)" ]; then
+  needs_build=true
+elif [ "$src/go.mod" -nt "$binary" ]; then
+  needs_build=true
+fi
+
+if [ "$needs_build" = true ]; then
+  go build -C "$src" -o "$binary" .
+fi
+
+exec "$binary" "$@"
