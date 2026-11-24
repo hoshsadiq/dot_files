@@ -4,12 +4,19 @@
 
 # One task for build and run, so `mise run travel -- scan --trip x` passes
 # arguments through. The binary is rebuilt only when a Go source is newer.
+# The source lives in its own repository; once that is published this task
+# collapses into a `go:github.com/hoshsadiq/travel` entry in the mise config.
 
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
-src="$root/tools/travel"
+src="${TRAVEL_SRC:-$HOME/workspace/travel}"
 binary="$root/bin/travel"
+
+if [ ! -d "$src" ]; then
+  echo "travel source missing at $src; set TRAVEL_SRC to its checkout" >&2
+  exit 1
+fi
 
 needs_build=false
 if [ ! -x "$binary" ]; then
