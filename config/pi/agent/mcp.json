@@ -19,10 +19,6 @@
       "description": "ITA Matrix fare research: routing language, forced connections, booking classes",
       "type": "stdio"
     },
-    "kiwi": {
-      "url": "https://mcp.kiwi.com",
-      "description": "Kiwi virtual interlining: self-transfer combinations across airlines"
-    },
     "letsfg": {
       "url": "https://letsfg.co/mcp",
       "description": "Metasearch comparison across Skyscanner, Kayak, Momondo and airline sites"
@@ -60,7 +56,7 @@
     },
     "skiplagged": {
       "url": "https://mcp.skiplagged.com/mcp",
-      "description": "Skiplagged hidden-city fares plus award seat search across mileage programmes"
+      "description": "Award seats and hidden-city fares the travel CLI cannot price"
     }
   }
 }
