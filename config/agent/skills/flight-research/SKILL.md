@@ -19,9 +19,9 @@ Sweep dates before sources. Resolve airports before pricing. Compare engines las
 | `fli` (Google Flights) | what a fare costs, including OTA and leisure inventory | `travel` CLI, `flights_search_flights` |
 | `itamx` (ITA Matrix) | whether a routing is legal, and which booking class | `itamx` CLI, `ita_search_flights` |
 | Kiwi | self-transfer combinations no single airline sells | `kiwi_search-flight` |
-| Skiplagged | hidden-city fares, award seats | `skiplagged_sk_flights_search`, `skiplagged_sk_award_search` |
+| Skiplagged | hidden-city fares, award seats, and hotels | `skiplagged_sk_flights_search`, `skiplagged_sk_award_search`, `travel stay` |
 | LetsFG | a fifth opinion when a fare looks wrong | `letsfg`, after sign-in |
-| Trivago, NomadNext, Airbnb | stays, by city | stage two, not wired yet |
+| Trivago, NomadNext, Airbnb | accommodation, by city | `travel stay` |
 
 **Precedence.** `fli` is the price of record. `itamx` is the truth about construction.
 
@@ -44,10 +44,11 @@ Stop when two steps in a row fail to move the price. Say so instead of running t
 
 ```
 travel trip add NAME --origin LHR --dest TLL,RIX --from 2027-05-01 --to 2027-05-31 --days 3-9
-travel scan --trip NAME            # price every candidate destination
-travel compare --trip NAME         # destinations side by side
+travel scan --trip NAME            # price fares for every candidate destination
+travel stay --trip NAME            # price beds, same window, four engines
+travel compare --trip NAME         # fare beside bed, per destination, length, currency
 travel history ORIGIN DEST         # what this route has cost before
-travel check [--trip NAME]         # re-price and report movement
+travel check [--trip NAME]         # re-price fares and report movement
 travel resume [--trip NAME]        # briefing for a fresh session
 ```
 
@@ -57,7 +58,17 @@ A trip is a question, not a query: origin, candidate destinations, window, and m
 
 ## Stays
 
-Search stays for the same nights as the flight, in the city rather than at the airport. Compare total trip cost at matched durations. A 104 fare with 80 nights loses to a 140 fare with 45 nights. Never compare seven nights against five.
+Search stays for the same nights as the flight, in the city rather than at the airport. A 104 fare with 80 nights loses to a 140 fare with 45 nights. Never compare seven nights against five.
+
+`travel stay` prices four engines. Skiplagged and Trivago quote pounds, NomadNext and Airbnb quote dollars, and nothing converts. Stays are priced at the shortest and longest length of the range, nothing between.
+
+## Reading compare
+
+One line per destination, length and currency. The fare sits beside the bed, and a total appears only when both were priced at the same length in the same currency.
+
+A fare that won between the trip's two ends has no bed at that length, so its row reads `no bed`. An operator who never runs `travel stay` sees `no bed` in every total cell.
+
+Rows answer the trip as it stands now. Retuning a trip hides the rows from the old definition instead of reconciling them. Rows this build cannot read are reported on stderr and left in the file, never rewritten or dropped.
 
 ## How airlines move the price
 

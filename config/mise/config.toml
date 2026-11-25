@@ -522,3 +522,8 @@ uvx_args = "--with click"
 [tools."pipx:git+https://github.com/YogevKr/itamx"]
 version = "40e0c38db9750f545a9ce693d21b6d0d91bda9cd"
 extras = "mcp"
+
+# Airbnb publishes an MCP server over stdio only. Installed rather than run
+# through npx so a stay search does not pay a download on every call.
+[tools."npm:@openbnb/mcp-server-airbnb"]
+version = "0.3.0"
