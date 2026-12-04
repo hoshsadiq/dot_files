@@ -328,6 +328,9 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings): s
 		// The host's global [tools] arrive with the mounted config; installing them
 		// on demand would drill the operator's whole toolset into every repo volume.
 		MISE_AUTO_INSTALL: "false",
+		// mise installs the workspace tools at container start, but a bare
+		// `go build` only finds them when the shim directory leads PATH.
+		PATH: `/mise/data/shims:${CONTAINER_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
 		GOCACHE: "/cache/go-build",
 		GOMODCACHE: "/cache/go-mod",
 		npm_config_cache: "/cache/npm",
