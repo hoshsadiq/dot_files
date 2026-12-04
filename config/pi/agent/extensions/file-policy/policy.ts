@@ -14,7 +14,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { within } from "./paths.ts";
+import { allowContains, denyContains, grantedFile } from "./paths.ts";
 
 export interface PolicyConfig {
 	denyPaths: string[];
@@ -219,7 +219,7 @@ export function readPathCandidates(lexical: string): string[] {
 export function denyEntryFor(policy: Policy, ...paths: string[]): DenyEntry | undefined {
 	for (const path of paths) {
 		for (const entry of policy.deny) {
-			if (within(entry.path, path)) return entry;
+			if (denyContains(entry.path, path)) return entry;
 		}
 		const name = basename(path);
 		for (const pattern of policy.patterns) {
@@ -237,7 +237,7 @@ export function denyEntryFor(policy: Policy, ...paths: string[]): DenyEntry | un
 export function denyInside(policy: Policy, ...paths: string[]): DenyEntry | undefined {
 	for (const path of paths) {
 		for (const entry of policy.deny) {
-			if (within(path, entry.path)) return entry;
+			if (denyContains(path, entry.path)) return entry;
 		}
 	}
 	return undefined;
@@ -259,7 +259,7 @@ function searchRootVerdict(policy: Policy, candidate: Candidate): Verdict | unde
 /** The policy's own files are never writable through a file tool. */
 function policyVerdict(policy: Policy, candidate: Candidate): Verdict | undefined {
 	if (candidate.tool !== "write" && candidate.tool !== "edit") return undefined;
-	const own = policy.protectedPaths.find((path) => within(path, candidate.path) || within(path, candidate.lexical));
+	const own = policy.protectedPaths.find((path) => denyContains(path, candidate.path) || denyContains(path, candidate.lexical));
 	return own ? { kind: "deny", reason: `${subject(candidate)} would change ${own}, the policy itself.` } : undefined;
 }
 
@@ -394,14 +394,14 @@ export function decide(policy: Policy, candidate: Candidate, projectRoot: string
 	if (own) return own;
 	const recursive = searchRootVerdict(policy, candidate);
 	if (recursive) return recursive;
-	if (within(projectRoot, candidate.path)) return { kind: "allow" };
+	if (allowContains(projectRoot, candidate.path)) return { kind: "allow" };
 	const granted = (paths: Iterable<string>): boolean => {
 		for (const path of paths) {
-			if (within(path, candidate.path)) return true;
+			if (allowContains(path, candidate.path)) return true;
 		}
 		return false;
 	};
-	if (grants.files.has(candidate.path) || granted(grants.dirs)) return { kind: "allow" };
+	if (grantedFile(grants.files, candidate.path) || granted(grants.dirs)) return { kind: "allow" };
 	if (granted(policy.globalGrants) || granted(policy.projectGrants)) return { kind: "allow" };
 	return { kind: "ask", reason: `${subject(candidate)} is outside the project root ${projectRoot}.` };
 }
@@ -438,7 +438,7 @@ export function projectScope(path: string): string {
 
 function displayPath(path: string): string {
 	const home = homedir();
-	return path !== home && within(home, path) ? `~${path.slice(home.length)}` : path;
+	return path !== home && denyContains(home, path) ? `~${path.slice(home.length)}` : path;
 }
 
 /**
