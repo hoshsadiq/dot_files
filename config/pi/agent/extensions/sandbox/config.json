@@ -1,0 +1,15 @@
+{
+	"enabled": true,
+	"image": "localhost/pi-sbx:latest",
+	"memory": "1g",
+	"cpus": 1,
+	"pidsLimit": 512,
+	"volumes": {
+		"cache": "pi-sbx-cache",
+		"mise": "pi-sbx-mise",
+		"modules": "pi-sbx-modules"
+	},
+	"mounts": {
+		"readOnly": ["~/.gitconfig", "~/.config/git/ignore", "~/.config/mise/config.toml"]
+	}
+}

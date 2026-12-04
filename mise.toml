@@ -1,0 +1,30 @@
+[tasks."sandbox:build"]
+description = "Build the pi sandbox image"
+sources = ["config/pi/agent/extensions/sandbox/image/Containerfile"]
+run = """
+image="$(jq -r .image config/pi/agent/extensions/sandbox/config.json)"
+podman build --tag "$image" config/pi/agent/extensions/sandbox/image
+"""
+
+[tasks."sandbox:stats"]
+description = "Show resource use per sandbox container"
+run = """
+containers="$(podman ps --filter label=pi-sbx.repo -q)"
+[ -n "$containers" ] || { echo "no sandbox containers running"; exit 0; }
+podman stats --no-stream $containers
+"""
+
+[tasks."sandbox:prune"]
+description = "Remove exited sandbox containers and volumes no container uses"
+run = """
+podman ps -aq --filter label=pi-sbx.repo --filter status=exited | while read -r container; do
+	[ -n "$container" ] || continue
+	printf 'removing container %s\n' "$container"
+	podman rm "$container" >/dev/null
+done
+podman volume ls -q --filter dangling=true --filter name=pi-sbx | while read -r volume; do
+	[ -n "$volume" ] || continue
+	printf 'removing volume %s\n' "$volume"
+	podman volume rm "$volume" >/dev/null
+done
+"""

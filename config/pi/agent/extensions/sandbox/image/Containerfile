@@ -1,0 +1,46 @@
+# mise and the prerequisites its backends need. No language runtime is installed
+# here; the repo's mise.toml supplies toolchains at container start.
+FROM docker.io/library/debian:trixie-slim
+
+ARG MISE_VERSION=2026.11.0
+
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends \
+		bash \
+		build-essential \
+		ca-certificates \
+		curl \
+		git \
+		gzip \
+		procps \
+		tar \
+		unzip \
+		util-linux \
+		xz-utils \
+	&& rm -rf /var/lib/apt/lists/*
+
+RUN case "$(uname -m)" in \
+		x86_64|amd64) mise_arch=x64 ;; \
+		aarch64|arm64) mise_arch=arm64 ;; \
+		*) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+	esac \
+	&& curl -fsSL -o /tmp/mise.tar.gz \
+		"https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${mise_arch}.tar.gz" \
+	&& tar -xzf /tmp/mise.tar.gz -C /usr/local/bin --strip-components=2 mise/bin/mise \
+	&& rm /tmp/mise.tar.gz \
+	&& mise --version
+
+# uid/gid 1000 is what `--userns=keep-id:uid=1000,gid=1000` maps the host user to.
+# /mise and /cache are volume mount points; owning them here gives a fresh volume
+# the right owner when podman copies the image directory into it. The empty mise
+# config replaces the host's global one, whose [tools] would otherwise be every
+# tool the operator has pinned.
+RUN groupadd --gid 1000 dev \
+	&& useradd --uid 1000 --gid 1000 --create-home --home-dir /home/dev --shell /bin/bash dev \
+	&& install -d -o dev -g dev /mise /cache /home/dev/.config/mise \
+	&& : > /home/dev/.config/mise/config.toml \
+	&& chown -R dev:dev /home/dev/.config
+
+USER dev
+WORKDIR /home/dev
+CMD ["sleep", "infinity"]
