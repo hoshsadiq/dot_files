@@ -30,6 +30,12 @@ const OUTCOMES = [
 	"deny",
 ];
 
+/**
+ * The only answers that widen access. Everything else, deny included, must
+ * refuse: an allowlist cannot be defeated by a label nobody thought about.
+ */
+const GRANTS = OUTCOMES.filter((outcome) => outcome !== "deny");
+
 const CONFIG_PATH = join(import.meta.dirname, "config.json");
 
 export default function (pi: ExtensionAPI) {
@@ -99,7 +105,7 @@ async function ask(
 ): Promise<{ block: true; reason: string } | undefined> {
 	if (!ctx.hasUI) return refuse(policy, candidate, `${title} ${widenHint(policy.config)}`);
 	const choice = await ctx.ui.select(title, OUTCOMES);
-	if (!choice || !OUTCOMES.includes(choice)) {
+	if (!choice || !GRANTS.includes(choice)) {
 		return refuse(policy, candidate, `${candidate.tool} of ${candidate.path} was not granted (${choice ?? "dismissed"}).`);
 	}
 	const refused = apply(choice, candidate, grants, policy);
@@ -131,7 +137,10 @@ function apply(choice: string, candidate: Candidate, grants: Grants, policy: Pol
 	if (!scope) return undefined;
 	const refused = scopeRefusal(policy, scope);
 	if (refused) return `the grant was not created: ${refused}`;
-	if (choice === "always allow this directory") addGlobalGrant(policy.config.globalPolicy, scope);
+	if (choice === "always allow this directory") {
+		const problem = addGlobalGrant(policy.config.globalPolicy, scope);
+		if (problem) return `the grant was not written: ${problem}`;
+	}
 	grants.dirs.add(scope);
 	return undefined;
 }
@@ -156,8 +165,12 @@ function loadPolicy(ctx: ExtensionContext): Loaded {
 		const global = readGrants(policy, config.globalPolicy);
 		policy.globalGrants = global.paths;
 		const warnings = logGrantRefusals(config.logPath, config.globalPolicy, global.refused);
+		policy.protectedPaths = [
+			join(projectRootOf(ctx), CONFIG_DIR_NAME, config.projectPolicy),
+			canonicalise(import.meta.dirname),
+		];
 		if (ctx.isProjectTrusted()) {
-			const file = join(projectRootOf(ctx), CONFIG_DIR_NAME, config.projectPolicy);
+			const file = policy.protectedPaths[0];
 			const project = readGrants(policy, file);
 			policy.projectGrants = project.paths;
 			warnings.push(...logGrantRefusals(config.logPath, file, project.refused));

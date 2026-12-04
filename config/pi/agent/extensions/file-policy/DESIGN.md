@@ -46,6 +46,15 @@ granted the directory. `grep` with the search root set to `~` reads every file
 below it, `~/.ssh` included, so a root over a secret counts as reading the
 secret. The refusal names the entry it would reach.
 
+The same applies to denied basenames. `grep` reads every file below its root, so
+a `*.key` file anywhere under the root is refused as well, and the refusal names
+that file. The walk skips `.git` and `node_modules`, which the search itself
+skips, and refuses a tree too large to check within its budget rather than
+allowing it blind. That walk is the price of a recursive tool over a deny list.
+
+`bash` and `powershell` are not covered here, and neither are tools from other
+sources, such as a filesystem MCP server. Those are separate boundaries.
+
 The basename patterns match anywhere, including inside the project. A repo file
 called `server.key` is refused to `read`, `write` and `edit`. A recursive tool
 over its directory is not caught, for the reason in Known limits.
@@ -69,6 +78,15 @@ the tool reads a secret.
 The deny list is then tested against the path as written and against the
 resolved path. On this machine `~/.ssh/config` is a symlink into the dotfiles
 repo, so the resolved path alone would leave that file readable.
+
+The `read` tool has one more habit. When the exact name is missing it falls back
+to other spellings: a narrow no-break space before `AM` or `PM`, the NFD form
+macOS stores, and curly quotes. The policy picks the same first existing
+spelling, so a repository cannot point a fallback name at a file outside the
+project.
+
+Those rules cover POSIX paths. Windows forms such as `~\file` are not handled,
+and this policy has not been run there.
 
 Only `read`, `write`, `edit`, `grep`, `find` and `ls` are inspected. All six take
 the path under `path`. For `grep` and `find` it is a search root, and the refusal
@@ -99,6 +117,12 @@ resolved and checked against the deny list at load. An entry naming a denied pat
 is dropped, logged, and reported to the session, so a config that names `~/.ssh`
 grants nothing. A grant of `~`, or any directory holding a denied path, is
 refused for the same reason.
+
+The policy's own files are never writable through a file tool. That covers the
+project policy file and the extension source, so a model cannot grant itself
+access or edit the code that judges it. A grant file that cannot be parsed is
+reported and left alone rather than replaced, and the new file is written beside
+the old one and renamed into place.
 
 A scope holding a denied path is not grantable. One click on any file sitting
 directly in `~` would otherwise hand over the whole home, secrets and all. The
@@ -147,8 +171,10 @@ operator sees it before the first refusal.
 - Deny patterns are basename rules, so containment is checked against denied
   paths only. A recursive tool over a directory that holds a `*.key` file is not
   refused, because catching that means walking the tree on every search.
-- `bash` and `powershell` are not covered here. bash has its own sandbox
-  extension, and powershell only exists on Windows, where this policy is untested.
+- A tool from another source is not inspected. That includes MCP tools, custom
+  tools and `bash`.
+- Windows path forms are not normalised, so the parity with pi's resolver holds
+  on POSIX only.
 
 ## Activation
 

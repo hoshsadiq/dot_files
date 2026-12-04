@@ -1,4 +1,16 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import type { Dirent } from "node:fs";
+import {
+	appendFileSync,
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	realpathSync,
+	renameSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,6 +63,8 @@ export interface Policy {
 	patterns: string[];
 	globalGrants: string[];
 	projectGrants: string[];
+	/** Files the policy itself depends on. A file tool must never change them. */
+	protectedPaths: string[];
 }
 
 export interface GrantFile {
@@ -147,11 +161,18 @@ export function loadConfig(path: string): PolicyConfig {
 		if (!isAbsolute(expanded)) throw new Error(`config.json field "${field}" must be absolute or start with ~`);
 		return expanded;
 	};
+	// The project policy sits inside the project's config directory, so a path
+	// with a separator in it would be honoured as something other than that file.
+	const fileName = (value: unknown, field: string): string => {
+		const name = text(value, field);
+		if (name.includes("/") || name.includes(sep)) throw new Error(`config.json field "${field}" must be a bare file name`);
+		return name;
+	};
 	return {
 		denyPaths: strings(raw.denyPaths, "denyPaths"),
 		denyPatterns: strings(raw.denyPatterns, "denyPatterns"),
 		globalPolicy: absolute(raw.globalPolicy, "globalPolicy"),
-		projectPolicy: text(raw.projectPolicy, "projectPolicy"),
+		projectPolicy: fileName(raw.projectPolicy, "projectPolicy"),
 		logPath: absolute(raw.logPath, "logPath"),
 	};
 }
@@ -163,7 +184,34 @@ export function buildPolicy(config: PolicyConfig): Policy {
 		patterns: config.denyPatterns,
 		globalGrants: [],
 		projectGrants: [],
+		protectedPaths: [],
 	};
+}
+
+/**
+ * pi's read tool falls back to other spellings when the exact name is missing:
+ * a narrow space before AM or PM, the NFD form macOS stores, and curly quotes.
+ * Judging only the name the model typed allows a repo to place a symlink at a
+ * fallback spelling and have the tool open it.
+ */
+const READ_FALLBACKS: ((path: string) => string)[] = [
+	(path) => path,
+	(path) => path.replace(/ (AM|PM)\./gi, "\u202F$1."),
+	(path) => path.normalize("NFD"),
+	(path) => path.replace(/'/g, "\u2019"),
+	(path) => path.normalize("NFD").replace(/'/g, "\u2019"),
+];
+
+/** The path the read tool will open: the first variant that exists, else the name given. */
+export function readPathCandidates(lexical: string): string[] {
+	const seen = new Set<string>();
+	for (const variant of READ_FALLBACKS) {
+		const candidate = variant(lexical);
+		if (seen.has(candidate)) continue;
+		seen.add(candidate);
+		if (existsSync(candidate)) return [candidate];
+	}
+	return [lexical];
 }
 
 /**
@@ -194,6 +242,68 @@ export function denyInside(policy: Policy, ...paths: string[]): DenyEntry | unde
 		for (const entry of policy.deny) {
 			if (isInside(path, entry.path)) return entry;
 		}
+	}
+	return undefined;
+}
+
+function searchRootVerdict(policy: Policy, candidate: Candidate): Verdict | undefined {
+	if (!candidate.searchRoot) return undefined;
+	const inside = denyInside(policy, candidate.path, candidate.lexical);
+	if (inside) {
+		return {
+			kind: "deny",
+			reason: `${subject(candidate)} would reach ${inside.label}, which is on the hard-coded deny list. No policy entry can allow it.`,
+		};
+	}
+	const below = searchRootProblem(policy, candidate.path);
+	return below ? { kind: "deny", reason: `${subject(candidate)} is refused because ${below}.` } : undefined;
+}
+
+/** The policy's own files are never writable through a file tool. */
+function policyVerdict(policy: Policy, candidate: Candidate): Verdict | undefined {
+	if (candidate.tool !== "write" && candidate.tool !== "edit") return undefined;
+	const own = policy.protectedPaths.find((path) => isInside(path, candidate.path) || isInside(path, candidate.lexical));
+	return own ? { kind: "deny", reason: `${subject(candidate)} would change ${own}, the policy itself.` } : undefined;
+}
+
+/**
+ * A recursive tool reads every file below its root, so a denied basename below
+ * it counts, not just a denied directory. The walk stops at .git and
+ * node_modules, which the search itself skips, and gives up on a tree too large
+ * to verify rather than allowing it blind.
+ */
+interface WalkBudget {
+	entries: number;
+	until: number;
+}
+
+const WALK_SKIP = new Set([".git", "node_modules"]);
+
+export function searchRootProblem(policy: Policy, root: string): string | undefined {
+	const stack: string[] = [root];
+	const budget: WalkBudget = { entries: 50000, until: Date.now() + 400 };
+	while (stack.length) {
+		const problem = scanDirectory(policy, stack.pop() as string, stack, budget);
+		if (problem) return problem;
+	}
+	return undefined;
+}
+
+function scanDirectory(policy: Policy, directory: string, stack: string[], budget: WalkBudget): string | undefined {
+	let entries: Dirent[];
+	try {
+		entries = readdirSync(directory, { withFileTypes: true });
+	} catch {
+		return undefined;
+	}
+	for (const entry of entries) {
+		if (WALK_SKIP.has(entry.name)) continue;
+		const child = join(directory, entry.name);
+		const denied = denyEntryFor(policy, child);
+		if (denied) return `${child} is on the hard-coded deny list (${denied.label})`;
+		if (entry.isDirectory()) stack.push(child);
+		budget.entries -= 1;
+		if (budget.entries <= 0 || Date.now() >= budget.until) return `${directory} is too large to check for deny-listed files`;
 	}
 	return undefined;
 }
@@ -264,7 +374,8 @@ export function candidateFor(tool: string, input: Record<string, unknown>, cwd: 
 	const value = input[spec.arg];
 	const raw = typeof value === "string" && value.length > 0 ? value : spec.required ? undefined : cwd;
 	if (raw === undefined) return undefined;
-	const lexical = lexicalPath(raw, cwd);
+	const given = lexicalPath(raw, cwd);
+	const lexical = tool === "read" ? readPathCandidates(given)[0] : given;
 	return { tool, arg: spec.arg, path: canonicalise(lexical), lexical, searchRoot: spec.searchRoot };
 }
 
@@ -284,15 +395,10 @@ export function decide(policy: Policy, candidate: Candidate, projectRoot: string
 	}
 	// A recursive tool on an ancestor of a secret reads the secret. Refusing the
 	// root keeps grep and find out of the deny list without a directory walk.
-	if (candidate.searchRoot) {
-		const inside = denyInside(policy, candidate.path, candidate.lexical);
-		if (inside) {
-			return {
-				kind: "deny",
-				reason: `${subject(candidate)} would reach ${inside.label}, which is on the hard-coded deny list. No policy entry can allow it.`,
-			};
-		}
-	}
+	const own = policyVerdict(policy, candidate);
+	if (own) return own;
+	const recursive = searchRootVerdict(policy, candidate);
+	if (recursive) return recursive;
 	if (isInside(projectRoot, candidate.path)) return { kind: "allow" };
 	const granted = (paths: Iterable<string>): boolean => {
 		for (const path of paths) {
@@ -340,27 +446,39 @@ function displayPath(path: string): string {
 	return path !== home && isInside(home, path) ? `~${path.slice(home.length)}` : path;
 }
 
-/** Append one directory to the global policy file, keeping every entry already there. */
-export function addGlobalGrant(file: string, directory: string): void {
+/**
+ * Append one directory to the global policy file, keeping every entry already
+ * there. A file that cannot be parsed is reported, never replaced, because
+ * replacing it would silently drop grants the operator wrote.
+ */
+export function addGlobalGrant(file: string, directory: string): string | undefined {
 	let current: Record<string, unknown> = {};
 	if (existsSync(file)) {
 		try {
 			current = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
 		} catch {
-			current = {};
+			return `${file} is not valid JSON, so it was left alone`;
 		}
 	}
 	const allow = Array.isArray(current.allow) ? current.allow.filter((item): item is string => typeof item === "string") : [];
 	const known = new Set(allow.map((entry) => canonicalise(entry)));
 	if (!known.has(directory)) allow.push(displayPath(directory));
 	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, `${JSON.stringify({ ...current, allow }, null, "\t")}\n`, { mode: 0o600 });
+	// A direct truncating write can lose every grant if it is interrupted, so the
+	// new file is built beside it and renamed into place.
+	const temporary = `${file}.${process.pid}.tmp`;
+	writeFileSync(temporary, `${JSON.stringify({ ...current, allow }, null, "\t")}\n`, { mode: 0o600 });
+	chmodSync(temporary, 0o600);
+	renameSync(temporary, file);
+	return undefined;
 }
 
 export function logRefusal(logPath: string, refusal: { tool: string; path: string; reason: string }): void {
 	try {
 		mkdirSync(dirname(logPath), { recursive: true });
 		appendFileSync(logPath, `${JSON.stringify({ time: new Date().toISOString(), ...refusal })}\n`, { mode: 0o600 });
+		// mode applies only to a new file, so an older 0644 log is corrected here.
+		chmodSync(logPath, 0o600);
 	} catch {
 		// A log that cannot be written must not turn a refusal into a crash.
 	}

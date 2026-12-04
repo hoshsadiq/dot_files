@@ -13,7 +13,14 @@
 		"~/.npmrc",
 		"~/.pi/agent",
 		"~/.cargo/credentials.toml",
-		"~/.terraform.d"
+		"~/.terraform.d",
+		"~/.azure",
+		"~/.oci",
+		"~/.config/rclone",
+		"~/.git-credentials",
+		"~/.pypirc",
+		"~/.yarnrc.yml",
+		"~/.bunfig.toml"
 	],
 	"denyPatterns": ["id_*", "*.pem", "*.key"],
 	"globalPolicy": "~/.pi/agent/file-policy.json",
