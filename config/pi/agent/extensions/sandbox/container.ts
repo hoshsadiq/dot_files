@@ -12,7 +12,7 @@ export interface SandboxSettings {
 	cpus: number;
 	pidsLimit: number;
 	volumes: { cache: string; mise: string; modules: string };
-	mounts: { readOnly: string[] };
+	mounts: { readOnly: string[]; repoReadOnly: string[] };
 }
 
 export interface SandboxNames {
@@ -31,15 +31,44 @@ export interface Mount {
 	destination: string;
 }
 
+export interface MountResolution {
+	mounts: Mount[];
+	warnings: string[];
+}
+
 /** The sandbox could not be brought up, so nothing may run. */
 export class SandboxUnavailableError extends Error {}
 
+/** Runs inside the container: $1 is the pid file, $2 the command. */
+const WRAPPER = `printf '%s\\n' "$$" > "$1"
+trap 'rm -f "$1"' EXIT
+bash -c "$2" &
+child=$!
+{ wait "$child"; } 2>/dev/null
+exit $?`;
+
 const CONTAINER_HOME = "/home/dev";
-const SIGTERM_EXIT = 128 + 15;
+const KILL_GRACE_SECONDS = 0.5;
 const LOCK_WAIT_MS = 15 * 60 * 1000;
+const KILLED_EXIT = 137;
 
 /** Never mountable, whatever a config or a repo asks for. */
-const SECRETS = [".ssh", ".gnupg", ".aws", ".kube", ".config/gh", ".docker", ".netrc", ".npmrc", ".pi/agent"];
+const SECRETS = [
+	".ssh",
+	".gnupg",
+	".aws",
+	".kube",
+	".config/gh",
+	".config/gcloud",
+	".config/containers",
+	".config/sops",
+	".docker",
+	".netrc",
+	".npmrc",
+	".pi/agent",
+	".cargo/credentials.toml",
+	".terraform.d",
+];
 
 /** Host caches: volumes replace them, so a mount would only hide the wrong data. */
 const HOST_CACHES = [".cache", ".local/share/mise", ".local/state", "Library/Caches"];
@@ -57,31 +86,66 @@ function readJson(path: string): Record<string, unknown> | undefined {
 	}
 }
 
+function parseMemory(value: unknown): number | undefined {
+	if (typeof value !== "string") return undefined;
+	const match = /^(\d+(?:\.\d+)?)\s*([kmg]?)b?$/i.exec(value.trim());
+	if (!match) return undefined;
+	const scale = { "": 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 }[match[2].toLowerCase() as "" | "k" | "m" | "g"];
+	return Math.round(Number.parseFloat(match[1]) * (scale ?? 1));
+}
+
+function positiveNumber(value: unknown, fallback: number): number {
+	const parsed = Number(value);
+	return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function volumesOf(config: Record<string, unknown>): Partial<SandboxSettings["volumes"]> {
+	const volumes = config.volumes;
+	return volumes && typeof volumes === "object" ? (volumes as Partial<SandboxSettings["volumes"]>) : {};
+}
+
+function mountsOf(config: Record<string, unknown>, key: keyof SandboxSettings["mounts"]): string[] {
+	const mounts = config.mounts;
+	if (!mounts || typeof mounts !== "object") return [];
+	const list = (mounts as Record<string, unknown>)[key];
+	return Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
+}
+
+function readOverride(workspace: string, projectTrusted: boolean): Record<string, unknown> {
+	return projectTrusted ? (readJson(join(workspace, ".pi", "sandbox.json")) ?? {}) : {};
+}
+
 /**
- * Defaults from config.json, then the repo's own `.pi/sandbox.json` when the
- * project is trusted. A repo cannot switch the sandbox off, only retune it.
+ * The defaults are the ceiling: a repo may lower a limit, never raise one, and
+ * may not switch the sandbox off.
  */
-export function loadSandboxSettings(workspace: string, options: { projectTrusted: boolean } = { projectTrusted: false }): SandboxSettings {
+function buildSettings(defaults: Record<string, unknown>, override: Record<string, unknown>): SandboxSettings {
+	const ceilingMemory = parseMemory(defaults.memory) ?? 1024 ** 3;
+	const ceilingCpus = positiveNumber(defaults.cpus, 1);
+	const ceilingPids = positiveNumber(defaults.pidsLimit, 512);
+	const wantedMemory = parseMemory(override.memory) ?? ceilingMemory;
+	return {
+		enabled: defaults.enabled !== false && process.env.PI_SANDBOX !== "off",
+		image: typeof override.image === "string" ? override.image : String(defaults.image),
+		memory: `${Math.min(wantedMemory, ceilingMemory)}b`,
+		cpus: Math.min(positiveNumber(override.cpus, ceilingCpus), ceilingCpus),
+		pidsLimit: Math.min(positiveNumber(override.pidsLimit, ceilingPids), ceilingPids),
+		volumes: { ...volumesOf(defaults), ...volumesOf(override) } as SandboxSettings["volumes"],
+		mounts: {
+			readOnly: [...mountsOf(defaults, "readOnly"), ...mountsOf(override, "readOnly")],
+			repoReadOnly: [...mountsOf(defaults, "repoReadOnly"), ...mountsOf(override, "repoReadOnly")],
+		},
+	};
+}
+
+/** Defaults from config.json, then the repo's own `.pi/sandbox.json` when trusted. */
+export function loadSandboxSettings(
+	workspace: string,
+	options: { projectTrusted: boolean } = { projectTrusted: false },
+): SandboxSettings {
 	const defaults = readJson(defaultsPath);
 	if (!defaults) throw new SandboxUnavailableError(`sandbox config missing or unreadable: ${defaultsPath}`);
-	const overridePath = join(workspace, ".pi", "sandbox.json");
-	const override = options.projectTrusted ? (readJson(overridePath) ?? {}) : {};
-	const merged = {
-		...defaults,
-		...override,
-		volumes: {
-			...((defaults.volumes as SandboxSettings["volumes"]) ?? {}),
-			...((override.volumes as Partial<SandboxSettings["volumes"]>) ?? {}),
-		},
-		mounts: {
-			readOnly: [
-				...(((defaults.mounts as SandboxSettings["mounts"])?.readOnly) ?? []),
-				...(((override.mounts as SandboxSettings["mounts"])?.readOnly) ?? []),
-			],
-		},
-	} as SandboxSettings;
-	merged.enabled = defaults.enabled !== false && process.env.PI_SANDBOX !== "off";
-	return merged;
+	return buildSettings(defaults, readOverride(workspace, options.projectTrusted));
 }
 
 /**
@@ -125,12 +189,24 @@ function containerDestination(absolute: string): string {
 	return isUnder(absolute, home) ? join(CONTAINER_HOME, absolute.slice(home.length)) : join(CONTAINER_HOME, absolute);
 }
 
+function deniedRoots(): Array<{ label: string; roots: string[] }> {
+	return [...SECRETS, ...HOST_CACHES].map((label) => {
+		const denied = join(homedir(), label);
+		return { label, roots: [denied, hostPath(denied) ?? denied] };
+	});
+}
+
+/**
+ * Refuses a source that is, contains, or sits inside a denied path. The contains
+ * case is the one that matters: mounting `~` would hand over every secret below.
+ */
 function refusalReason(configured: string, resolved: string): string | undefined {
-	const home = homedir();
-	for (const secret of [...SECRETS, ...HOST_CACHES]) {
-		const denied = join(home, secret);
-		if (isUnder(configured, denied) || isUnder(resolved, hostPath(denied) ?? denied)) {
-			return `refused: ${secret} is never mounted into the sandbox`;
+	for (const { label, roots } of deniedRoots()) {
+		if (roots.some((root) => isUnder(configured, root) || isUnder(resolved, root))) {
+			return `refused: ${label} is never mounted into the sandbox`;
+		}
+		if (roots.some((root) => isUnder(root, resolved))) {
+			return `refused: this source contains ${label}, which is never mounted`;
 		}
 	}
 	const binaryRoot = HOST_BINARIES.find((root) => isUnder(resolved, root) || isUnder(configured, root));
@@ -140,33 +216,35 @@ function refusalReason(configured: string, resolved: string): string | undefined
 
 /**
  * Resolved sources, mounted read-only at their path under the container's home.
- * A source that does not resolve is an error and a denied source is logged,
- * never mounted.
+ * A repo-requested source that does not resolve is an error, a configured
+ * default that does not resolve is skipped, and a denied source is logged.
  */
-export function resolveReadOnlyMounts(configured: string[]): { mounts: Mount[]; refusals: string[] } {
+export function resolveReadOnlyMounts(entries: Array<{ path: string; required: boolean }>): MountResolution {
 	const mounts: Mount[] = [];
-	const refusals: string[] = [];
-	for (const entry of configured) {
-		const absolute = resolve(entry.startsWith("~") ? join(homedir(), entry.slice(1)) : entry);
+	const warnings: string[] = [];
+	for (const entry of entries) {
+		const absolute = resolve(entry.path.startsWith("~") ? join(homedir(), entry.path.slice(1)) : entry.path);
 		const resolved = hostPath(absolute);
 		if (!resolved) {
-			throw new SandboxUnavailableError(`sandbox mount source does not exist: ${entry}`);
+			if (entry.required) throw new SandboxUnavailableError(`sandbox mount source does not exist: ${entry.path}`);
+			warnings.push(`skipped: ${entry.path} does not exist on this host`);
+			continue;
 		}
 		const reason = refusalReason(absolute, resolved);
 		if (reason) {
-			refusals.push(`${entry} ${reason}`);
+			warnings.push(`${entry.path} ${reason}`);
 			continue;
 		}
 		mounts.push({ source: resolved, destination: containerDestination(absolute) });
 	}
-	return { mounts, refusals };
+	return { mounts, warnings };
 }
 
-function logRefusals(names: SandboxNames, refusals: string[]): void {
-	if (refusals.length === 0) return;
+function logLines(names: SandboxNames, lines: string[]): void {
+	if (lines.length === 0) return;
 	mkdirSync(dirname(names.logFile), { recursive: true });
 	const stamp = new Date().toISOString();
-	for (const refusal of refusals) appendFileSync(names.logFile, `${stamp} ${names.container} ${refusal}\n`);
+	for (const line of lines) appendFileSync(names.logFile, `${stamp} ${names.container} ${line}\n`);
 }
 
 interface PodmanResult {
@@ -233,13 +311,23 @@ async function containerRunning(name: string): Promise<boolean> {
 	return result.code === 0 && result.stdout.trim() === "true";
 }
 
+async function containerStatus(name: string): Promise<string> {
+	const state = await podman(["container", "inspect", "--format", "{{.State.Status}}", name]);
+	return state.stdout.trim();
+}
+
 export async function createContainer(names: SandboxNames, settings: SandboxSettings): Promise<string[]> {
-	const { mounts, refusals } = resolveReadOnlyMounts(settings.mounts.readOnly);
-	logRefusals(names, refusals);
+	const entries = [
+		...settings.mounts.readOnly.map((path) => ({ path, required: false })),
+		...settings.mounts.repoReadOnly.map((path) => ({ path, required: true })),
+	];
+	const { mounts, warnings } = resolveReadOnlyMounts(entries);
+	logLines(names, warnings);
 	const args = [
 		"create",
 		"--name",
 		names.container,
+		"--init",
 		"--pull",
 		"never",
 		"--userns",
@@ -280,7 +368,7 @@ export async function createContainer(names: SandboxNames, settings: SandboxSett
 	if (result.code !== 0) {
 		throw new SandboxUnavailableError(`podman create failed for ${names.container}: ${result.stderr.trim()}`);
 	}
-	return refusals;
+	return warnings;
 }
 
 /** One host-side lock per repo, so two sessions never install into one volume at once. */
@@ -342,49 +430,51 @@ export async function workspaceTools(names: SandboxNames): Promise<string[]> {
 		throw new SandboxUnavailableError(`mise ls failed in ${names.container}: ${listing.stderr.trim()}`);
 	}
 	const tools = JSON.parse(listing.stdout) as Record<string, MiseTool[]>;
-	const workspace = hostPath(names.workspace) ?? names.workspace;
+	// mise may report either the mount path or its realpath, so accept both.
+	const roots = [names.workspace, hostPath(names.workspace) ?? names.workspace];
 	const wanted: string[] = [];
 	for (const [name, versions] of Object.entries(tools)) {
 		for (const entry of versions) {
 			const source = entry.source?.path;
-			if (!source || !isUnder(source, workspace)) continue;
+			if (!source || !roots.some((root) => isUnder(source, root))) continue;
 			wanted.push(`${name}@${entry.requested_version ?? "latest"}`);
 		}
 	}
 	return wanted;
 }
 
-export async function installTools(names: SandboxNames): Promise<void> {
-	await withRepoLock(names.lockFile, async () => {
-		const wanted = await workspaceTools(names);
-		if (wanted.length === 0) return;
-		const result = await podman(
-			["exec", "--workdir", names.workspace, names.container, "mise", "install", "--yes", "--", ...wanted],
-			30 * 60 * 1000,
+async function runMiseInstall(names: SandboxNames): Promise<void> {
+	const wanted = await workspaceTools(names);
+	if (wanted.length === 0) return;
+	const result = await podman(
+		["exec", "--workdir", names.workspace, names.container, "mise", "install", "--yes", "--", ...wanted],
+		30 * 60 * 1000,
+	);
+	if (result.code !== 0) {
+		throw new SandboxUnavailableError(
+			`mise install failed in ${names.container}: ${(result.stderr || result.stdout).trim()}`,
 		);
-		if (result.code !== 0) {
-			throw new SandboxUnavailableError(
-				`mise install failed in ${names.container}: ${(result.stderr || result.stdout).trim()}`,
-			);
-		}
-	});
+	}
 }
 
 /**
- * Create, start and provision the container. Called once per session; a
- * container already running for this repo is reused.
+ * Create, start and provision the container, once per session. A container
+ * already running for this repo is reused. The lock covers creation too, so two
+ * sessions starting together cannot race on one container name.
  */
 export async function ensureSandbox(names: SandboxNames, settings: SandboxSettings): Promise<string[]> {
-	let refusals: string[] = [];
-	if (!(await containerExists(names.container))) refusals = await createContainer(names, settings);
-	if (!(await containerRunning(names.container))) {
-		const result = await podman(["start", names.container], 2 * 60 * 1000);
-		if (result.code !== 0) {
-			throw new SandboxUnavailableError(`podman start failed for ${names.container}: ${result.stderr.trim()}`);
+	return withRepoLock(names.lockFile, async () => {
+		let warnings: string[] = [];
+		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings);
+		if (!(await containerRunning(names.container))) {
+			const result = await podman(["start", names.container], 2 * 60 * 1000);
+			if (result.code !== 0) {
+				throw new SandboxUnavailableError(`podman start failed for ${names.container}: ${result.stderr.trim()}`);
+			}
 		}
-	}
-	await installTools(names);
-	return refusals;
+		await runMiseInstall(names);
+		return warnings;
+	});
 }
 
 /** Only PI_* travels in from the host; everything else is the container's own env. */
@@ -395,8 +485,39 @@ function forwardedEnvironment(env: NodeJS.ProcessEnv | undefined): Array<[string
 	);
 }
 
+const KILL_SCRIPT = `pid="$(cat "$1" 2>/dev/null)" || exit 0
+[ -n "$pid" ] || exit 0
+kill -TERM -"$pid" 2>/dev/null || exit 0
+sleep ${KILL_GRACE_SECONDS}
+kill -KILL -"$pid" 2>/dev/null || true`;
+
+/** TERM, a short grace, then KILL, so a command that ignores TERM still dies. */
 async function killProcessGroup(names: SandboxNames, pidFile: string): Promise<void> {
-	await podman(["exec", names.container, "bash", "-c", `kill -TERM -"$(cat ${pidFile})" 2>/dev/null || true`]);
+	await podman(["exec", names.container, "bash", "-c", KILL_SCRIPT, "pi-sbx-kill", pidFile]);
+}
+
+type Outcome = { exitCode: number } | { refusal: string } | { cancelled: "aborted" | "timeout" };
+
+/**
+ * A stopped container is refused, and a command's own exit code is passed
+ * through untouched. `podman exec` returns 125 for both a dead container and a
+ * command that exited 125, so the state decides which one happened.
+ */
+async function classifyExit(
+	names: SandboxNames,
+	code: number | null,
+	flags: { timedOut: boolean; aborted: boolean },
+): Promise<Outcome> {
+	if (flags.timedOut) return { cancelled: "timeout" };
+	if (flags.aborted) return { cancelled: "aborted" };
+	if (code === 125 && (await containerStatus(names.container)) !== "running") {
+		return {
+			refusal:
+				`sandbox container ${names.container} is not running; nothing ran on the host. ` +
+				"Restart the pi session to bring the sandbox back.",
+		};
+	}
+	return { exitCode: code ?? KILLED_EXIT };
 }
 
 /**
@@ -410,20 +531,22 @@ export function createSandboxBashOperations(names: SandboxNames): BashOperations
 			const pidFile = `/tmp/pi-sbx-${randomUUID()}.pid`;
 			const args = ["exec", "--workdir", cwd || names.workspace];
 			for (const [key, value] of forwardedEnvironment(env)) args.push("--env", `${key}=${value}`);
-			// setsid gives the command its own process group, so an aborted or timed out
-			// call can be killed whole. --wait keeps the exit code and the output.
-			const script = `printf '%s\\n' "$$" > ${pidFile}\ntrap 'rm -f ${pidFile}' EXIT\n${command}`;
-			args.push(names.container, "setsid", "--wait", "bash", "-c", script);
+			// setsid gives the command its own process group so a cancelled call can be
+			// killed whole. The wrapper runs the command as a child and waits on it with
+			// stderr dropped, so a signal death reports 128 + signal quietly.
+			args.push(names.container, "setsid", "--wait", "bash", "-c", WRAPPER, "pi-sbx", pidFile, command);
 
 			return new Promise((resolvePromise, rejectPromise) => {
 				const child = spawn("podman", args, { stdio: ["ignore", "pipe", "pipe"] });
 				let timedOut = false;
+				let stopping: Promise<void> | undefined;
 				child.stdout.on("data", (chunk: Buffer) => onData(chunk));
 				child.stderr.on("data", (chunk: Buffer) => onData(chunk));
 
-				const stop = async () => {
+				const stop = () => {
 					child.kill("SIGTERM");
-					await killProcessGroup(names, pidFile);
+					stopping ??= killProcessGroup(names, pidFile).catch(() => {});
+					return stopping;
 				};
 				const onAbort = () => void stop();
 				signal?.addEventListener("abort", onAbort, { once: true });
@@ -446,19 +569,17 @@ export function createSandboxBashOperations(names: SandboxNames): BashOperations
 				});
 				child.on("close", async (code) => {
 					finish();
-					if (signal?.aborted && code !== 0) return rejectPromise(new Error("aborted"));
-					if (timedOut) return rejectPromise(new Error(`timeout:${timeout}`));
-					if (code === 125) {
-						const state = await podman(["container", "inspect", "--format", "{{.State.Status}}", names.container]);
-						rejectPromise(
-							new SandboxUnavailableError(
-								`sandbox container ${names.container} is ${state.stdout.trim() || "unavailable"}; ` +
-									"nothing ran on the host. Restart the pi session to bring the sandbox back.",
-							),
-						);
+					if (stopping) await stopping;
+					const outcome = await classifyExit(names, code, { timedOut, aborted: signal?.aborted === true });
+					if ("cancelled" in outcome) {
+						rejectPromise(new Error(outcome.cancelled === "timeout" ? `timeout:${timeout}` : "aborted"));
 						return;
 					}
-					resolvePromise({ exitCode: code === null ? SIGTERM_EXIT : code });
+					if ("refusal" in outcome) {
+						rejectPromise(new SandboxUnavailableError(outcome.refusal));
+						return;
+					}
+					resolvePromise({ exitCode: outcome.exitCode });
 				});
 			});
 		},

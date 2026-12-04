@@ -1,8 +1,17 @@
 # Pi sandbox boundary
 
-Every bash call a pi agent makes runs inside a Podman container capped at 1 GiB
-and one cpu. The `bash` tool and `!` commands share one backend. When the
-container is not running, bash refuses and nothing runs on the host.
+A pi session that loads this extension runs every bash call inside a Podman
+container capped at 1 GiB and one cpu. The `bash` tool and `!` commands share one
+backend.
+
+The boundary lives in the extension, in the pi process that loads it. A session
+without it has no boundary, and neither do its children.
+
+Inside a session that has it, every failure refuses rather than falls back. A
+missing container, a missing image, a broken `config.json` or a failed start
+returns an error and nothing runs on the host. A broken config still registers a
+bash tool that refuses, because pi's loader would otherwise swallow the error and
+leave the built-in bash in place.
 
 ## Scope
 
@@ -27,12 +36,15 @@ The modules volume keeps a Linux install away from the operator's darwin tree.
 
 ## Container flags
 
-Defaults live in `config.json`, and a trusted repo may retune them in
-`.pi/sandbox.json`. Every container is created with:
+Defaults live in `config.json`. A trusted repo may lower a limit in
+`.pi/sandbox.json` but never raise one, and never switch the sandbox off.
+`enabled: false` in `config.json`, or `PI_SANDBOX=off`, disables the extension.
+Every container is created with:
 
 - `--memory 1g --memory-swap 1g --cpus 1 --pids-limit 512`
 - `--cap-drop ALL --security-opt no-new-privileges`
 - `--tmpfs /tmp:rw,mode=1777`
+- `--init`, so pid 1 reaps orphaned children
 - `--userns=keep-id:uid=1000,gid=1000`, so files it writes belong to the host user
 
 The image (`image/Containerfile`) carries mise and its install prerequisites. It
@@ -40,10 +52,12 @@ carries no language runtime and no linter.
 
 ## Mounts
 
-Mounts are declared in `config.json` under `mounts.readOnly`. Sources are
-resolved with `realpath` on the host, so a symlinked dotfile mounts the file it
-points at. A source that does not resolve is an error, and the container does not
-start.
+Mounts are declared in `config.json` under `mounts.readOnly`. A trusted repo adds
+its own under `mounts.repoReadOnly` in `.pi/sandbox.json`. Sources are resolved
+with `realpath` on the host, so a symlinked dotfile mounts the file it points at.
+
+A configured default that does not resolve is skipped with a warning. A repo
+entry that does not resolve is an error, and the container does not start.
 
 A source under `$HOME` keeps its shape under `/home/dev`. That is how git finds
 `~/.gitconfig` and mise finds its global config.
@@ -51,11 +65,17 @@ A source under `$HOME` keeps its shape under `/home/dev`. That is how git finds
 Refusals are hard-coded and beat any config entry:
 
 - credentials: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gh`,
-  `~/.docker`, `~/.netrc`, `~/.npmrc`, `~/.pi/agent`
+  `~/.config/gcloud`, `~/.config/containers`, `~/.config/sops`, `~/.docker`,
+  `~/.netrc`, `~/.npmrc`, `~/.pi/agent`, `~/.cargo/credentials.toml`,
+  `~/.terraform.d`
 - host caches: `~/.cache`, `~/.local/share/mise`, `~/.local/state`,
   `~/Library/Caches`
 - host binaries: `/bin`, `/sbin`, `/usr`, `/lib`, `/lib64`, `/opt/homebrew`,
   `/nix`, `/etc`
+
+A path is refused when it is a denied path, sits inside one, or contains one.
+That last case is what stops a config from mounting `~` and taking every secret
+with it.
 
 A refused entry is logged to `$TMPDIR/pi-sbx-logs/<repo>.log` and reported to the
 session. It is never mounted. Repo additions load only when pi trusts the project.
@@ -80,17 +100,28 @@ otherwise count guest vCPUs and see the whole machine.
 
 `ensureSandbox` creates the container when it is missing, starts it when it is
 stopped, then installs tools. It runs once per session, and a second agent in the
-same repo reuses the running container. `mise install` runs under a host-side
-lock file keyed by repo path, so two sessions never write one volume at once.
-macOS ships no `flock(1)`, so the lock is an exclusive create holding a pid.
+same repo reuses the running container. Creation and `mise install` share a
+host-side lock file keyed by repo path, so two sessions starting together cannot
+race on a container name or write one volume at once. macOS ships no `flock(1)`,
+so the lock is an exclusive create holding a pid.
 
 A bash call never restarts a container. A stopped container produces an error
-that says nothing ran on the host. A cancelled or timed-out command is killed as
-a process group inside the container, through `setsid`.
+that says nothing ran on the host.
+
+A cancelled or timed-out command gets TERM on its process group, a half second
+of grace, then KILL, and the call settles only after that.
+
+The command runs as a child of the wrapper, so its own exit code survives. A
+signal death reaches the tool as 128 + signal. A command that exits 125 is passed
+through too, because the container state is inspected before 125 is read as a
+dead sandbox.
+
+An existing container is reused as it is, so a changed limit or mount needs
+`mise run sandbox:prune`, then a new session.
 
 `mise run sandbox:prune` removes exited sandbox containers and volumes no
-container uses. Session shutdown leaves the container alone, so a child session
-cannot remove its parent's.
+container uses, and never the shared `pi-sbx-cache`. Session shutdown leaves the
+container alone, so a child session cannot remove its parent's.
 
 ## Children
 
@@ -127,6 +158,9 @@ The profiles live on `ba41ee2`, reachable from `gitbutler/workspace` but not fro
 the master base of this branch. That is why the wiring is not in this change.
 
 ## Tasks
+
+Build the image once before the first session, otherwise bash refuses because
+`--pull never` finds nothing.
 
 - `mise run sandbox:build` builds the image named in `config.json`
 - `mise run sandbox:stats` shows memory, cpu and pids per sandbox container
