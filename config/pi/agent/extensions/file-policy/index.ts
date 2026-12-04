@@ -1,0 +1,164 @@
+import { isAbsolute, join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	addGlobalGrant,
+	buildPolicy,
+	type Candidate,
+	candidateFor,
+	decide,
+	dirScope,
+	type Grants,
+	gitRoot,
+	loadConfig,
+	logRefusal,
+	newGrants,
+	type Policy,
+	projectScope,
+	readGrants,
+	widenHint,
+} from "./policy.ts";
+
+/** Six outcomes, widest last before the refusal. */
+const OUTCOMES = [
+	"allow once",
+	"allow this file for the session",
+	"allow this directory for the session",
+	"allow this project for the session",
+	"always allow this directory",
+	"deny",
+];
+
+const CONFIG_PATH = join(import.meta.dirname, "config.json");
+
+export default function (pi: ExtensionAPI) {
+	const sessions = new Map<string, Grants>();
+	let policy: Policy | undefined;
+	let configError: string | undefined;
+	let warnings: string[] = [];
+
+	function grantsFor(id: string): Grants {
+		let grants = sessions.get(id);
+		if (!grants) {
+			grants = newGrants();
+			sessions.set(id, grants);
+		}
+		return grants;
+	}
+
+	function load(ctx: ExtensionContext): void {
+		const loaded = loadPolicy(ctx);
+		policy = loaded.policy;
+		configError = loaded.configError;
+		warnings = loaded.warnings;
+	}
+
+	pi.on("session_start", async (_event, ctx) => {
+		load(ctx);
+		if (!ctx.hasUI) return;
+		if (configError) {
+			ctx.ui.notify(`File policy misconfigured, every file tool call will refuse: ${configError}`, "error");
+			return;
+		}
+		for (const warning of warnings) ctx.ui.notify(warning, "warning");
+	});
+
+	pi.on("session_shutdown", async (_event, ctx) => {
+		sessions.delete(ctx.sessionManager.getSessionId());
+	});
+
+	pi.on("tool_call", async (event, ctx) => {
+		const input = (event.input ?? {}) as Record<string, unknown>;
+		const candidate = candidateFor(event.toolName, input, ctx.cwd);
+		if (!candidate) return;
+		if (!policy && !configError) load(ctx);
+		if (!policy) return unchecked(candidate, configError);
+		const grants = grantsFor(ctx.sessionManager.getSessionId());
+		const verdict = decide(policy, candidate, projectRootOf(ctx), grants);
+		if (verdict.kind === "allow") return;
+		if (verdict.kind === "ask") return ask(ctx, policy, candidate, grants, verdict.reason);
+		return refuse(policy, candidate, verdict.reason);
+	});
+}
+
+/** No config means no deny list, so nothing is checked and nothing passes. */
+function unchecked(candidate: Candidate, configError: string | undefined): { block: true; reason: string } {
+	return {
+		block: true,
+		reason: `Refused: ${candidate.path} was not checked, the file policy has no config (${configError ?? "unknown error"}). Fix config.json and restart.`,
+	};
+}
+
+async function ask(
+	ctx: ExtensionContext,
+	policy: Policy,
+	candidate: Candidate,
+	grants: Grants,
+	title: string,
+): Promise<{ block: true; reason: string } | undefined> {
+	if (!ctx.hasUI) return refuse(policy, candidate, `${title} ${widenHint(policy.config)}`);
+	const choice = await ctx.ui.select(title, OUTCOMES);
+	if (!choice || choice === "deny") {
+		return refuse(policy, candidate, `${candidate.tool} of ${candidate.path} was denied by the operator.`);
+	}
+	apply(choice, candidate, grants, policy);
+	return undefined;
+}
+
+function projectRootOf(ctx: ExtensionContext): string {
+	return gitRoot(ctx.cwd) ?? ctx.cwd;
+}
+
+/** Log the refusal, then stop the call. Every path that blocks goes through here. */
+function refuse(policy: Policy, candidate: Candidate, reason: string): { block: true; reason: string } {
+	const text = `Refused: ${reason}`;
+	logRefusal(policy.config.logPath, { tool: candidate.tool, path: candidate.path, reason: text });
+	return { block: true, reason: text };
+}
+
+function apply(choice: string, candidate: Candidate, grants: Grants, policy: Policy): void {
+	const directory = dirScope(candidate.path);
+	if (choice === "allow this file for the session") {
+		grants.files.add(candidate.path);
+	} else if (choice === "allow this directory for the session") {
+		grants.dirs.add(directory);
+	} else if (choice === "allow this project for the session") {
+		grants.dirs.add(projectScope(candidate.path));
+	} else if (choice === "always allow this directory") {
+		addGlobalGrant(policy.config.globalPolicy, directory);
+		grants.dirs.add(directory);
+	}
+}
+
+interface Loaded {
+	policy?: Policy;
+	configError?: string;
+	warnings: string[];
+}
+
+function loadPolicy(ctx: ExtensionContext): Loaded {
+	try {
+		const config = loadConfig(CONFIG_PATH);
+		const policy = buildPolicy(config);
+		const global = readGrants(policy, config.globalPolicy);
+		policy.globalGrants = global.paths;
+		const warnings = logGrantRefusals(config.logPath, config.globalPolicy, global.refused);
+		if (ctx.isProjectTrusted()) {
+			const root = gitRoot(ctx.cwd) ?? ctx.cwd;
+			const file = isAbsolute(config.projectPolicy) ? config.projectPolicy : join(root, config.projectPolicy);
+			const project = readGrants(policy, file);
+			policy.projectGrants = project.paths;
+			warnings.push(...logGrantRefusals(config.logPath, file, project.refused));
+		}
+		return { policy, warnings };
+	} catch (error) {
+		return { configError: `${CONFIG_PATH}: ${error instanceof Error ? error.message : String(error)}`, warnings: [] };
+	}
+}
+
+function logGrantRefusals(logPath: string, file: string, refused: string[]): string[] {
+	return refused.map((entry) => {
+		const reason = `Refused a grant in ${file}: ${entry}`;
+		logRefusal(logPath, { tool: "policy", path: file, reason });
+		return reason;
+	});
+}

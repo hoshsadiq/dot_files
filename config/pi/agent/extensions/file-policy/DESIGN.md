@@ -1,0 +1,119 @@
+# Pi file access policy
+
+This extension puts a policy in front of pi's file tools. A path inside the
+project runs as before. A path outside it is refused until the operator grants
+it. The bash boundary is a separate extension and does not cover these tools,
+which run in the pi process.
+
+`grep`, `find` and `ls` are covered too, because reading directory listings and
+file contents is the same reach. So are `write` and `edit`, including a target
+that does not exist yet.
+
+## Where the decision happens
+
+The extension subscribes to `tool_call` and blocks. It reimplements no tool and
+never touches file contents itself. A blocked call returns pi's normal tool
+error carrying the reason, so the model sees a refusal and the operator sees it
+in the transcript.
+
+## The project root
+
+The project root is the git top level of the session cwd, falling back to the
+cwd when there is none. A path equal to it or below it needs no decision.
+
+## What is always refused
+
+The deny list lives in `config.json` and beats every grant. It covers the
+credential directories, listed below, and three basename patterns: `id_*`,
+`*.pem`, `*.key`. A path is refused when it is a denied path, sits inside one, or
+its basename matches a pattern.
+
+- `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gh`
+- `~/.config/gcloud`, `~/.config/containers`, `~/.config/sops`, `~/.docker`
+- `~/.netrc`, `~/.npmrc`, `~/.pi/agent`
+- `~/.cargo/credentials.toml`, `~/.terraform.d`
+
+`~/.pi/agent` is denied, so the agent cannot use its own file tools to read or
+edit the policy files. Use bash for those, or edit them from another editor.
+
+The basename patterns match anywhere, including inside the project. A repo file
+called `server.key` is refused like any other key.
+
+## Resolution before the decision
+
+Every path is resolved with `realpath` first, so a symlink inside the project
+that points at `~/.ssh` resolves to the secret and is refused. A grant compares
+against the resolved target for the same reason.
+
+`write` and `edit` often name a file that does not exist. The deepest existing
+ancestor is resolved and the remaining segments are appended, so a new file
+below a symlinked directory resolves through that link.
+
+Only `read`, `write`, `edit`, `grep`, `find` and `ls` are inspected. All six take
+the path under `path`. For `grep` and `find` it is a search root, and the refusal
+says so. Finding the argument names in the tool definitions rather than assuming
+`path` is what keeps this table correct.
+
+## Grants
+
+The prompt offers six outcomes. Four grants last for the session, one is written
+to disk, and the last one denies:
+
+| Outcome | Scope |
+| --- | --- |
+| allow once | this call only |
+| allow this file for the session | one resolved path |
+| allow this directory for the session | one resolved directory |
+| allow this project for the session | the git root of the path in question |
+| always allow this directory | `~/.pi/agent/file-policy.json` |
+| deny | nothing, and the refusal is logged |
+
+That global file and the repo's `.pi/file-policy.json` share one shape:
+`{"allow": ["/a/dir", "~/b/dir"]}`. Entries must be absolute or start with `~`.
+
+A repo policy file loads only when pi trusts the project. Every entry is
+resolved and checked against the deny list at load. An entry naming a denied path
+is dropped, logged, and reported to the session, so a config that names `~/.ssh`
+grants nothing. A grant of `~`, or any directory holding a denied path, is
+refused for the same reason.
+
+A grant is per path, not per tool. Allowing a directory so the agent can read a
+log there also lets it write there.
+
+## Without a prompt
+
+Print and JSON sessions have no UI, so there is nothing to ask. An outside path
+is refused, and the reason names both policy files and the interactive
+alternative. That reason is the only route from a headless session to a grant.
+
+A denied path never prompts, in either mode. There is nothing to decide.
+
+## Logging
+
+Every refusal appends one JSON line to `~/.pi/agent/file-policy.log`: the time,
+the tool, the resolved path, and the reason. A refused policy-file entry is
+logged the same way with `"tool": "policy"`. A log that cannot be written is
+ignored, because a missing log must not become a different failure.
+
+## Fail closed
+
+If `config.json` cannot be read or parsed, every file tool call refuses and the
+reason names the config file. The deny list is part of what failed, so the safe
+state is no file access at all. Session start also reports the error, so the
+operator sees it before the first refusal.
+
+## Known limits
+
+- Foreground subagents do not load ambient extensions, so they bypass this policy
+  entirely. The fix is a `subagentOnlyExtensions` line naming this extension in
+  every agent profile under `config/pi/agent/agents/`. That directory does not
+  exist on the branch this landed from, so the wiring is not here.
+- A session grant lives in the pi process that made it. A subagent is a separate
+  process with its own grants, so neither side widens the other by accident.
+- This is a policy inside a process, not an operating system boundary. Anything
+  running outside the pi process, bash included, is unaffected.
+
+## Activation
+
+`install/pi-setup.sh` symlinks the extension into `~/.pi/agent/extensions/`.
+Run `mise run agents-setup` to apply it, then start a new session.

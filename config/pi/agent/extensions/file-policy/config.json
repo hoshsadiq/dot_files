@@ -1,0 +1,22 @@
+{
+	"denyPaths": [
+		"~/.ssh",
+		"~/.gnupg",
+		"~/.aws",
+		"~/.kube",
+		"~/.config/gh",
+		"~/.config/gcloud",
+		"~/.config/containers",
+		"~/.config/sops",
+		"~/.docker",
+		"~/.netrc",
+		"~/.npmrc",
+		"~/.pi/agent",
+		"~/.cargo/credentials.toml",
+		"~/.terraform.d"
+	],
+	"denyPatterns": ["id_*", "*.pem", "*.key"],
+	"globalPolicy": "~/.pi/agent/file-policy.json",
+	"projectPolicy": ".pi/file-policy.json",
+	"logPath": "~/.pi/agent/file-policy.log"
+}
