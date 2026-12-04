@@ -179,5 +179,6 @@ operator sees it before the first refusal.
 ## Activation
 
 `install/pi-setup.sh` symlinks the extension into `~/.pi/agent/extensions/`.
-Run `bash install/pi-setup.sh`, then start a new session. No mise task wraps that
-script on this branch: `mise tasks` lists only the three sandbox tasks.
+Run `bash install/pi-setup.sh`, then start a new session. The `agents-setup` mise
+task does not create this link: it wires the shared agent config and leaves the
+pi extension wiring to that script.
