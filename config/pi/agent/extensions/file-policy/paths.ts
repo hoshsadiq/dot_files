@@ -18,6 +18,11 @@ import { basename, dirname, resolve, sep } from "node:path";
  * Nothing here infers case behaviour from a platform name, a volume, or a probe
  * file. Inference is what produced a bypass on a case-sensitive mount, because a
  * probe of one directory said nothing about the directory being judged.
+ *
+ * Realpath does not help either: on this volume it returns the spelling it was
+ * given, so `realpathSync("foo")` and `realpathSync("Foo")` differ as strings
+ * while naming one directory. Comparing canonical paths as strings would
+ * therefore refuse a legitimate case variant a grant already covers.
  */
 
 function fold(text: string): string {
