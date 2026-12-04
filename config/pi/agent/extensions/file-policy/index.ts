@@ -15,6 +15,7 @@ import {
 	type Policy,
 	projectScope,
 	readGrants,
+	scopeRefusal,
 	widenHint,
 } from "./policy.ts";
 
@@ -100,8 +101,8 @@ async function ask(
 	if (!choice || choice === "deny") {
 		return refuse(policy, candidate, `${candidate.tool} of ${candidate.path} was denied by the operator.`);
 	}
-	apply(choice, candidate, grants, policy);
-	return undefined;
+	const refused = apply(choice, candidate, grants, policy);
+	return refused ? refuse(policy, candidate, `${refused}, so the call is still refused.`) : undefined;
 }
 
 function projectRootOf(ctx: ExtensionContext): string {
@@ -115,18 +116,29 @@ function refuse(policy: Policy, candidate: Candidate, reason: string): { block: 
 	return { block: true, reason: text };
 }
 
-function apply(choice: string, candidate: Candidate, grants: Grants, policy: Policy): void {
-	const directory = dirScope(candidate.path);
+/**
+ * Widen access as the operator asked, or say why that scope cannot be created.
+ * A scope holding a deny entry would hand over the secret it contains.
+ */
+function apply(choice: string, candidate: Candidate, grants: Grants, policy: Policy): string | undefined {
 	if (choice === "allow this file for the session") {
 		grants.files.add(candidate.path);
-	} else if (choice === "allow this directory for the session") {
-		grants.dirs.add(directory);
-	} else if (choice === "allow this project for the session") {
-		grants.dirs.add(projectScope(candidate.path));
-	} else if (choice === "always allow this directory") {
-		addGlobalGrant(policy.config.globalPolicy, directory);
-		grants.dirs.add(directory);
+		return undefined;
 	}
+	const scope = grantScope(choice, candidate);
+	if (!scope) return undefined;
+	const refused = scopeRefusal(policy, scope);
+	if (refused) return `the grant was not created: ${refused}`;
+	if (choice === "always allow this directory") addGlobalGrant(policy.config.globalPolicy, scope);
+	grants.dirs.add(scope);
+	return undefined;
+}
+
+function grantScope(choice: string, candidate: Candidate): string | undefined {
+	if (choice === "allow this project for the session") return projectScope(candidate.path);
+	if (choice === "allow this directory for the session") return dirScope(candidate.path);
+	if (choice === "always allow this directory") return dirScope(candidate.path);
+	return undefined;
 }
 
 interface Loaded {

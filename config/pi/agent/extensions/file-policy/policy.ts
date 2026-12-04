@@ -153,14 +153,33 @@ export function denyEntryFor(policy: Policy, path: string): DenyEntry | undefine
 	return undefined;
 }
 
+/**
+ * The deny entry that sits inside this path. A grant of ~ or a search root over
+ * it would reach ~/.ssh without naming it, which is the same act as reading it.
+ */
+export function denyInside(policy: Policy, path: string): DenyEntry | undefined {
+	for (const entry of policy.deny) {
+		if (isInside(path, entry.path)) return entry;
+	}
+	return undefined;
+}
+
+/** Why a directory cannot be granted, or undefined when it can. */
+export function scopeRefusal(policy: Policy, directory: string): string | undefined {
+	const direct = denyEntryFor(policy, directory);
+	if (direct) return `${directory} is on the hard-coded deny list (${direct.label})`;
+	const inside = denyInside(policy, directory);
+	if (inside) return `${directory} contains ${inside.label}, which is on the hard-coded deny list`;
+	return undefined;
+}
+
 /** Why a grant file entry is unusable, or undefined when it is fine. */
 function grantRefusal(policy: Policy, label: string, expanded: string, path: string): string | undefined {
 	if (!isAbsolute(expanded)) return `"${label}" is not an absolute path or a ~ path`;
 	const direct = denyEntryFor(policy, path);
 	if (direct) return `"${label}" is on the hard-coded deny list (${direct.label})`;
-	for (const entry of policy.deny) {
-		if (isInside(path, entry.path)) return `"${label}" contains the deny-listed ${entry.label}`;
-	}
+	const inside = denyInside(policy, path);
+	if (inside) return `"${label}" contains the deny-listed ${inside.label}`;
 	return undefined;
 }
 
@@ -199,7 +218,7 @@ export function candidateFor(tool: string, input: Record<string, unknown>, cwd: 
 	const value = input[spec.arg];
 	const raw = typeof value === "string" && value.length > 0 ? value : spec.required ? undefined : cwd;
 	if (raw === undefined) return undefined;
-	return { tool, arg: spec.arg, path: canonicalise(resolve(cwd, raw)), searchRoot: spec.searchRoot };
+	return { tool, arg: spec.arg, path: canonicalise(resolve(cwd, expandHome(raw))), searchRoot: spec.searchRoot };
 }
 
 function subject(candidate: Candidate): string {
@@ -215,6 +234,17 @@ export function decide(policy: Policy, candidate: Candidate, projectRoot: string
 			kind: "deny",
 			reason: `${subject(candidate)} is on the hard-coded deny list (${denied.label}). No policy entry can allow it.`,
 		};
+	}
+	// A recursive tool on an ancestor of a secret reads the secret. Refusing the
+	// root keeps grep and find out of the deny list without a directory walk.
+	if (candidate.searchRoot) {
+		const inside = denyInside(policy, candidate.path);
+		if (inside) {
+			return {
+				kind: "deny",
+				reason: `${subject(candidate)} would reach ${inside.label}, which is on the hard-coded deny list. No policy entry can allow it.`,
+			};
+		}
 	}
 	if (isInside(projectRoot, candidate.path)) return { kind: "allow" };
 	const granted = (paths: Iterable<string>): boolean => {

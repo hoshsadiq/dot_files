@@ -36,6 +36,11 @@ its basename matches a pattern.
 `~/.pi/agent` is denied, so the agent cannot use its own file tools to read or
 edit the policy files. Use bash for those, or edit them from another editor.
 
+A search root that holds a denied path is refused too, even when the operator
+granted the directory. `grep` with the search root set to `~` reads every file
+below it, `~/.ssh` included, so a root over a secret counts as reading the
+secret. The refusal names the entry it would reach.
+
 The basename patterns match anywhere, including inside the project. A repo file
 called `server.key` is refused like any other key.
 
@@ -48,6 +53,9 @@ against the resolved target for the same reason.
 `write` and `edit` often name a file that does not exist. The deepest existing
 ancestor is resolved and the remaining segments are appended, so a new file
 below a symlinked directory resolves through that link.
+
+A leading `~` is expanded before the path is resolved. Without that, `~/.zshrc`
+resolves to `<cwd>/~/.zshrc`, which is a different file and a confusing refusal.
 
 Only `read`, `write`, `edit`, `grep`, `find` and `ls` are inspected. All six take
 the path under `path`. For `grep` and `find` it is a search root, and the refusal
@@ -76,6 +84,11 @@ resolved and checked against the deny list at load. An entry naming a denied pat
 is dropped, logged, and reported to the session, so a config that names `~/.ssh`
 grants nothing. A grant of `~`, or any directory holding a denied path, is
 refused for the same reason.
+
+A scope holding a denied path is not grantable. One click on any file sitting
+directly in `~` would otherwise hand over the whole home, secrets and all. The
+prompt refuses that scope, says which entry it would reach, and logs it. A policy
+file entry naming such a scope is refused at load for the same reason.
 
 A grant is per path, not per tool. Allowing a directory so the agent can read a
 log there also lets it write there.
@@ -112,6 +125,9 @@ operator sees it before the first refusal.
   process with its own grants, so neither side widens the other by accident.
 - This is a policy inside a process, not an operating system boundary. Anything
   running outside the pi process, bash included, is unaffected.
+- Deny patterns are basename rules, so containment is checked against denied
+  paths only. A recursive tool over a directory that holds a `*.key` file is not
+  refused, because catching that means walking the tree on every search.
 
 ## Activation
 
