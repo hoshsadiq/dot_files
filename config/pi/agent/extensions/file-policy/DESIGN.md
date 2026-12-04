@@ -79,9 +79,15 @@ different string than the tool opens is how a path passes as in-project while
 the tool reads a secret.
 
 The deny list is then tested against the path as written and against the
-resolved path, and the comparison folds case, because `~/.SSH` and `~/.ssh` are
-one directory on a case-insensitive volume. On this machine `~/.ssh/config` is a symlink into the dotfiles
+resolved path. On this machine `~/.ssh/config` is a symlink into the dotfiles
 repo, so the resolved path alone would leave that file readable.
+
+Every comparison that decides access goes through one helper in `paths.ts`. Three
+defects in this extension came from a second spelling of the same comparison that
+forgot to fold case. The helper asks the volume whether case matters, by flipping
+the case of a file that exists and comparing inodes, and folds only when it does.
+A unit check reads the sources and fails if any other file compares paths or
+folds case, so the next comparison cannot skip it.
 
 The `read` tool has one more habit. When the exact name is missing it falls back
 to other spellings: a narrow no-break space before `AM` or `PM`, the NFD form
@@ -179,6 +185,9 @@ operator sees it before the first refusal.
   tools and `bash`.
 - Windows path forms are not normalised, so the parity with pi's resolver holds
   on POSIX only.
+- Case folding follows the volume. On a case-insensitive volume `~/.SSH` is
+  `~/.ssh`. On a case-sensitive one nothing folds, and two paths that differ only
+  by case stay distinct.
 
 ## Pointing a run at another config
 

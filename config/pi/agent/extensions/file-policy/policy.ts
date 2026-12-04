@@ -14,6 +14,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { within } from "./paths.ts";
 
 export interface PolicyConfig {
 	denyPaths: string[];
@@ -50,13 +51,6 @@ export interface DenyEntry {
 	/** The text as written in config.json, because the reason must name it. */
 	label: string;
 	path: string;
-	/** Lower-cased, because macOS keeps ~/.SSH and ~/.ssh the same directory. */
-	folded: string;
-}
-
-/** Deny matching folds case. On a case-insensitive volume ~/.SSH is ~/.ssh. */
-function fold(path: string): string {
-	return path.toLowerCase();
 }
 
 export interface Grants {
@@ -136,11 +130,6 @@ export function lexicalPath(raw: string, cwd: string): string {
 	return resolve(cwd, normaliseInput(raw));
 }
 
-export function isInside(parent: string, child: string): boolean {
-	if (child === parent) return true;
-	return child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
-}
-
 // Case-insensitive: a key called SERVER.KEY is the same secret as server.key.
 function patternMatches(pattern: string, name: string): boolean {
 	const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
@@ -188,10 +177,7 @@ export function loadConfig(path: string): PolicyConfig {
 export function buildPolicy(config: PolicyConfig): Policy {
 	return {
 		config,
-		deny: config.denyPaths.map((label) => {
-			const path = canonicalise(label);
-			return { label, path, folded: fold(path) };
-		}),
+		deny: config.denyPaths.map((label) => ({ label, path: canonicalise(label) })),
 		patterns: config.denyPatterns,
 		globalGrants: [],
 		projectGrants: [],
@@ -233,11 +219,11 @@ export function readPathCandidates(lexical: string): string[] {
 export function denyEntryFor(policy: Policy, ...paths: string[]): DenyEntry | undefined {
 	for (const path of paths) {
 		for (const entry of policy.deny) {
-			if (isInside(entry.folded, fold(path))) return entry;
+			if (within(entry.path, path)) return entry;
 		}
 		const name = basename(path);
 		for (const pattern of policy.patterns) {
-			if (patternMatches(pattern, name)) return { label: pattern, path, folded: fold(path) };
+			if (patternMatches(pattern, name)) return { label: pattern, path };
 		}
 	}
 	return undefined;
@@ -251,7 +237,7 @@ export function denyEntryFor(policy: Policy, ...paths: string[]): DenyEntry | un
 export function denyInside(policy: Policy, ...paths: string[]): DenyEntry | undefined {
 	for (const path of paths) {
 		for (const entry of policy.deny) {
-			if (isInside(fold(path), entry.folded)) return entry;
+			if (within(path, entry.path)) return entry;
 		}
 	}
 	return undefined;
@@ -273,7 +259,7 @@ function searchRootVerdict(policy: Policy, candidate: Candidate): Verdict | unde
 /** The policy's own files are never writable through a file tool. */
 function policyVerdict(policy: Policy, candidate: Candidate): Verdict | undefined {
 	if (candidate.tool !== "write" && candidate.tool !== "edit") return undefined;
-	const own = policy.protectedPaths.find((path) => isInside(path, candidate.path) || isInside(path, candidate.lexical));
+	const own = policy.protectedPaths.find((path) => within(path, candidate.path) || within(path, candidate.lexical));
 	return own ? { kind: "deny", reason: `${subject(candidate)} would change ${own}, the policy itself.` } : undefined;
 }
 
@@ -408,10 +394,10 @@ export function decide(policy: Policy, candidate: Candidate, projectRoot: string
 	if (own) return own;
 	const recursive = searchRootVerdict(policy, candidate);
 	if (recursive) return recursive;
-	if (isInside(projectRoot, candidate.path)) return { kind: "allow" };
+	if (within(projectRoot, candidate.path)) return { kind: "allow" };
 	const granted = (paths: Iterable<string>): boolean => {
 		for (const path of paths) {
-			if (isInside(path, candidate.path)) return true;
+			if (within(path, candidate.path)) return true;
 		}
 		return false;
 	};
@@ -452,7 +438,7 @@ export function projectScope(path: string): string {
 
 function displayPath(path: string): string {
 	const home = homedir();
-	return path !== home && isInside(home, path) ? `~${path.slice(home.length)}` : path;
+	return path !== home && within(home, path) ? `~${path.slice(home.length)}` : path;
 }
 
 /**
