@@ -134,9 +134,10 @@ export function isInside(parent: string, child: string): boolean {
 	return child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
 }
 
+// Case-insensitive: a key called SERVER.KEY is the same secret as server.key.
 function patternMatches(pattern: string, name: string): boolean {
 	const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-	return new RegExp(`^${escaped.replace(/\*/g, ".*").replace(/\?/g, ".")}$`).test(name);
+	return new RegExp(`^${escaped.replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "i").test(name);
 }
 
 export function loadConfig(path: string): PolicyConfig {
@@ -268,20 +269,19 @@ function policyVerdict(policy: Policy, candidate: Candidate): Verdict | undefine
 
 /**
  * A recursive tool reads every file below its root, so a denied basename below
- * it counts, not just a denied directory. The walk stops at .git and
- * node_modules, which the search itself skips, and gives up on a tree too large
- * to verify rather than allowing it blind.
+ * it counts, not just a denied directory. The walk visits every directory and
+ * gives up on a tree too large to verify rather than allowing it blind.
  */
 interface WalkBudget {
 	entries: number;
 	until: number;
 }
 
-const WALK_SKIP = new Set([".git", "node_modules"]);
-
+// Nothing is skipped. A search can reach into .git or node_modules, so a denial
+// hiding there would be a hole rather than an optimisation.
 export function searchRootProblem(policy: Policy, root: string): string | undefined {
 	const stack: string[] = [root];
-	const budget: WalkBudget = { entries: 50000, until: Date.now() + 400 };
+	const budget: WalkBudget = { entries: 200000, until: Date.now() + 1500 };
 	while (stack.length) {
 		const problem = scanDirectory(policy, stack.pop() as string, stack, budget);
 		if (problem) return problem;
@@ -297,7 +297,6 @@ function scanDirectory(policy: Policy, directory: string, stack: string[], budge
 		return undefined;
 	}
 	for (const entry of entries) {
-		if (WALK_SKIP.has(entry.name)) continue;
 		const child = join(directory, entry.name);
 		const denied = denyEntryFor(policy, child);
 		if (denied) return `${child} is on the hard-coded deny list (${denied.label})`;
@@ -413,7 +412,7 @@ export function decide(policy: Policy, candidate: Candidate, projectRoot: string
 
 /** How an operator without a prompt widens access. */
 export function widenHint(config: PolicyConfig): string {
-	return `Widen access by adding the directory to the "allow" list in ${config.globalPolicy}, or to ${config.projectPolicy} in a trusted repo, or run an interactive session and pick a grant.`;
+	return `Widen access by adding the directory to the "allow" list in ${config.globalPolicy}, or to the same list in the .pi/${config.projectPolicy} of a trusted repo, or run an interactive session and pick a grant.`;
 }
 
 /** A file grants the directory holding it. A directory grants itself. */

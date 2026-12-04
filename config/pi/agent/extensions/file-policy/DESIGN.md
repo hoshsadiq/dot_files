@@ -33,8 +33,9 @@ its basename matches a pattern.
 
 - `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gh`
 - `~/.config/gcloud`, `~/.config/containers`, `~/.config/sops`, `~/.docker`
-- `~/.netrc`, `~/.npmrc`, `~/.pi/agent`
-- `~/.cargo/credentials.toml`, `~/.terraform.d`
+- `~/.netrc`, `~/.npmrc`, `~/.pi/agent`, `~/.azure`, `~/.oci`
+- `~/.config/rclone`, `~/.cargo/credentials.toml`, `~/.terraform.d`
+- `~/.git-credentials`, `~/.pypirc`, `~/.yarnrc.yml`, `~/.bunfig.toml`
 
 `~/.pi/agent` is denied, so the agent cannot use its own file tools to read or
 edit the policy files, or to read session transcripts. In a sandboxed session
@@ -48,16 +49,18 @@ secret. The refusal names the entry it would reach.
 
 The same applies to denied basenames. `grep` reads every file below its root, so
 a `*.key` file anywhere under the root is refused as well, and the refusal names
-that file. The walk skips `.git` and `node_modules`, which the search itself
-skips, and refuses a tree too large to check within its budget rather than
-allowing it blind. That walk is the price of a recursive tool over a deny list.
+that file. The walk visits every directory, `.git` and `node_modules` included,
+because a search can reach them. It stops at 200000 entries or 1.5 seconds and
+refuses the search rather than allowing it unchecked. That walk is the price of
+a recursive tool over a deny list.
 
 `bash` and `powershell` are not covered here, and neither are tools from other
 sources, such as a filesystem MCP server. Those are separate boundaries.
 
-The basename patterns match anywhere, including inside the project. A repo file
-called `server.key` is refused to `read`, `write` and `edit`. A recursive tool
-over its directory is not caught, for the reason in Known limits.
+The basename patterns match anywhere, including inside the project, and without
+regard to case, because `SERVER.KEY` is the same secret as `server.key`. A repo
+file called `server.key` is refused to `read`, `write` and `edit`, and a
+recursive tool over its directory is refused too.
 
 ## Resolution before the decision
 
@@ -168,9 +171,8 @@ operator sees it before the first refusal.
   process with its own grants, so neither side widens the other by accident.
 - This is a policy inside a process, not an operating system boundary. Anything
   running outside the pi process, bash included, is unaffected.
-- Deny patterns are basename rules, so containment is checked against denied
-  paths only. A recursive tool over a directory that holds a `*.key` file is not
-  refused, because catching that means walking the tree on every search.
+- A recursive search pays for a directory walk, so a very large tree is refused
+  rather than searched. Narrow the root, or grant a smaller directory.
 - A tool from another source is not inspected. That includes MCP tools, custom
   tools and `bash`.
 - Windows path forms are not normalised, so the parity with pi's resolver holds
