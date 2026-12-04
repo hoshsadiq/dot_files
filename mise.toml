@@ -1,3 +1,18 @@
+[tools]
+"npm:@ikigai-digital/lightspeed" = "latest"
+sops = "latest"
+age = "latest"
+# Backend providers. mise installs these only when a config declares them, and
+# without them the pipx: and go: entries below fail to resolve inside the
+# sandbox even though both are present.
+go = "latest"
+uv = "latest"
+# Cyclomatic complexity, measured by bin/complexity-lint.ts. lizard covers every
+# language on its own, gocyclo and radon are the more precise Go and Python ones.
+"pipx:lizard" = "latest"
+"pipx:radon" = "latest"
+"go:github.com/fzipp/gocyclo/cmd/gocyclo" = "latest"
+
 [tasks."sandbox:build"]
 description = "Build the pi sandbox image"
 sources = ["config/pi/agent/extensions/sandbox/image/Containerfile"]
