@@ -9,6 +9,8 @@ rm -f "$PI_DIR/agent/skills"
 rm -f "$PI_DIR/agent/extensions/provider-whitelist"
 rm -f "$PI_DIR/agent/extensions/auto-router.routes.json"
 rm -f "$PI_DIR/agent/extensions/pi-lean-ctx/config.json"
+rm -f "$PI_DIR/agent/extensions/sandbox"
+rm -f "$PI_DIR/agent/extensions/file-policy"
 rm -f "$HOME/.config/lean-ctx/config.toml"
 
 if command -v pi &>/dev/null; then

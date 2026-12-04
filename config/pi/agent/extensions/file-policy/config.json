@@ -1,0 +1,29 @@
+{
+	"denyPaths": [
+		"~/.ssh",
+		"~/.gnupg",
+		"~/.aws",
+		"~/.kube",
+		"~/.config/gh",
+		"~/.config/gcloud",
+		"~/.config/containers",
+		"~/.config/sops",
+		"~/.docker",
+		"~/.netrc",
+		"~/.npmrc",
+		"~/.pi/agent",
+		"~/.cargo/credentials.toml",
+		"~/.terraform.d",
+		"~/.azure",
+		"~/.oci",
+		"~/.config/rclone",
+		"~/.git-credentials",
+		"~/.pypirc",
+		"~/.yarnrc.yml",
+		"~/.bunfig.toml"
+	],
+	"denyPatterns": ["id_*", "*.pem", "*.key"],
+	"globalPolicy": "~/.pi/agent/file-policy.json",
+	"projectPolicy": "file-policy.json",
+	"logPath": "~/.pi/agent/file-policy.log"
+}
