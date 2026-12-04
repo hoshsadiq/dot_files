@@ -498,10 +498,10 @@ interface MiseTool {
  * mounted, so its [settings], [env] and [tool_alias] apply, but its tool pins
  * belong to the host and are not drilled into a per-repo volume.
  */
-export async function workspaceTools(names: SandboxNames): Promise<string[]> {
+export async function workspaceTools(names: SandboxNames): Promise<{ wanted: string[]; warning?: string }> {
 	const listing = await podman(["exec", "--workdir", names.workspace, names.container, "mise", "ls", "--current", "--json"]);
 	if (listing.code !== 0) {
-		throw new SandboxUnavailableError(`mise ls failed in ${names.container}: ${listing.stderr.trim()}`);
+		return { wanted: [], warning: `mise ls failed, no tools installed: ${firstLine(listing.stderr)}` };
 	}
 	const tools = JSON.parse(listing.stdout) as Record<string, MiseTool[]>;
 	// mise may report either the mount path or its realpath, so accept both.
@@ -514,21 +514,24 @@ export async function workspaceTools(names: SandboxNames): Promise<string[]> {
 			wanted.push(`${name}@${entry.requested_version ?? "latest"}`);
 		}
 	}
-	return wanted;
+	return { wanted };
 }
 
-async function runMiseInstall(names: SandboxNames): Promise<void> {
-	const wanted = await workspaceTools(names);
-	if (wanted.length === 0) return;
+/**
+ * A missing toolchain degrades the container, it never removes bash. One
+ * unresolvable pin, a private registry or an undeclared backend provider, used
+ * to reject provisioning and leave the session with no way to run anything.
+ */
+async function runMiseInstall(names: SandboxNames): Promise<string[]> {
+	const { wanted, warning } = await workspaceTools(names);
+	if (warning) return [warning];
+	if (wanted.length === 0) return [];
 	const result = await podman(
 		["exec", "--workdir", names.workspace, names.container, "mise", "install", "--yes", "--", ...wanted],
 		30 * 60 * 1000,
 	);
-	if (result.code !== 0) {
-		throw new SandboxUnavailableError(
-			`mise install failed in ${names.container}: ${(result.stderr || result.stdout).trim()}`,
-		);
-	}
+	if (result.code === 0) return [];
+	return [`mise install failed, some tools are missing: ${firstLine(result.stderr || result.stdout)}`];
 }
 
 /**
@@ -546,8 +549,8 @@ export async function ensureSandbox(names: SandboxNames, settings: SandboxSettin
 				throw new SandboxUnavailableError(`podman start failed for ${names.container}: ${result.stderr.trim()}`);
 			}
 		}
-		await runMiseInstall(names);
-		return warnings;
+		const installWarnings = await runMiseInstall(names);
+		return [...warnings, ...installWarnings];
 	});
 }
 
