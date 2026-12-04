@@ -1,13 +1,12 @@
-# The one egress proxy every sandbox container authenticates through.
+# The one egress proxy git and gh use inside a sandbox.
 #
-# Sandboxes never hold the GitHub token. They hold a placeholder, which this
-# proxy swaps for the real one on the way out. Started by `mise run proxy:start`
-# in config/pi/agent/extensions/sandbox/../.., which supplies the CA paths, the
-# tunnel port and the token by environment, so this file carries no machine
-# specific path and no secret.
+# A sandbox holds a placeholder, never the token. This proxy swaps the
+# placeholder for the real token on the way out. `mise run proxy:start` supplies
+# the CA paths, the tunnel port and the token by environment, so this file holds
+# no machine specific path and no secret.
 dns:
-  # Sandboxes are pointed at the proxy with HTTPS_PROXY, so interception is not
-  # used, and its port would need a privilege the operator does not have.
+  # Nothing resolves through the proxy: git and gh are pointed at its tunnel by
+  # settings, and its port would need a privilege the operator does not have.
   enabled: false
 
 proxy:
@@ -20,35 +19,34 @@ tls:
   mode: "mitm"
 
 metrics:
-  # No scrape target on this machine, and the default would open a port on every
-  # interface nobody asked for.
+  # Nothing scrapes this machine, and the default would open a port nobody asked
+  # for on every interface.
   listen: "127.0.0.1:0"
 
 transforms:
-  # Default deny. A request to any other host is refused rather than forwarded,
-  # so the placeholder cannot be carried anywhere it does not belong.
+  # Default deny, and deliberately short: the repository host git talks to and
+  # the API host gh talks to. Everything else in the sandbox keeps its own
+  # direct egress, so this list can never turn a slow day into a network outage
+  # for a toolchain.
   - name: allowlist
     config:
       rules:
         - host: "github.com"
         - host: "api.github.com"
-        - host: "codeload.github.com"
-        - host: "raw.githubusercontent.com"
-        - host: "objects.githubusercontent.com"
 
   - name: secrets
     config:
       secrets:
         # Placeholder substitution, not synthesis. The sandbox sends the
-        # placeholder in a header, in clear, inside the tunnel.
+        # placeholder inside the tunnel, in clear, and the proxy decodes HTTP
+        # Basic before substituting. That is how git gets a real token without
+        # the proxy knowing a credential helper exists.
         #
-        # require_tls keeps the credential off any plain-HTTP request, and the
-        # proxy decodes HTTP Basic before substituting, which is how git gets a
-        # real token without the proxy knowing a credential helper exists.
+        # require_tls keeps the credential off any plain HTTP request.
         #
-        # require is deliberately not set: git asks github.com who it is with no
-        # Authorization header at all, and a rejection there would replace
-        # GitHub's 401 challenge with a 403 that git cannot recover from.
+        # require is deliberately unset. git asks github.com who it is with no
+        # Authorization header at all, and a rejection there would answer
+        # GitHub's 401 challenge with a 403 git cannot recover from.
         - source:
             type: env
             var: IRON_GITHUB_TOKEN

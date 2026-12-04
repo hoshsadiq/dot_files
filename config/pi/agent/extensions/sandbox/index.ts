@@ -1,6 +1,7 @@
 import type { BashOperations, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createBashTool } from "@earendil-works/pi-coding-agent";
 import {
+	containerHasMount,
 	createSandboxBashOperations,
 	ensureSandbox,
 	loadSandboxSettings,
@@ -58,13 +59,26 @@ export default function (pi: ExtensionAPI) {
 			const resolved = loadSandboxSettings(workspace, { projectTrusted: ctx.isProjectTrusted() });
 			const names = sandboxNames(workspace, resolved);
 			const proxy = resolveProxy(resolved);
-			operations = createSandboxBashOperations(names, proxy.env);
+			let proxyEnv: Record<string, string> = {};
+			operations = createSandboxBashOperations(names, () => proxyEnv);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("muted", `Sandbox: starting ${names.container}`));
-			preparation = ensureSandbox(names, resolved);
+			preparation = ensureSandbox(names, resolved, proxy.mount);
 			const warnings = await preparation;
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
 			for (const warning of warnings) ctx.ui.notify(`Sandbox mount ${warning}`, "warning");
-			if (proxy.warning) ctx.ui.notify(`Sandbox proxy: ${proxy.warning}`, "warning");
+			if (proxy.warning) {
+				ctx.ui.notify(`Sandbox proxy: ${proxy.warning}`, "warning");
+			} else if (proxy.mount && !(await containerHasMount(names.container, proxy.mount.destination))) {
+				// Reusing a container keeps its old mounts, so naming a CA it does not
+				// have would fail every git and gh call with a TLS error instead.
+				ctx.ui.notify(
+					`Sandbox proxy: ${names.container} predates the CA mount, so this session has no credential path. ` +
+						`Run podman rm -f ${names.container} and restart pi to get one.`,
+					"warning",
+				);
+			} else {
+				proxyEnv = proxy.env;
+			}
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("error", "Sandbox: unavailable"));

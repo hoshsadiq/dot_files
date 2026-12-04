@@ -160,8 +160,8 @@ the master base of this branch. That is why the wiring is not in this change.
 ## Credentials
 
 A sandbox holds no credential. It holds one placeholder string, the proxy CA, and
-an environment that points git and gh at a proxy on the host. That proxy reads
-the real GitHub token and swaps it in at egress.
+just enough settings to point `git` and `gh` at a proxy on the host. That proxy
+reads the real GitHub token and swaps it in at egress.
 
 ### One proxy for every sandbox
 
@@ -169,11 +169,13 @@ the real GitHub token and swaps it in at egress.
 it but the operator or a reboot. It is not tied to a session, so a second repo
 and a second container join the same process with no registration anywhere.
 
-The proxy listens on `0.0.0.0:8899`, because traffic from a container arrives
-through the podman VM's gateway rather than the host's loopback. That also makes
-the listener reachable from the LAN. It forwards only to the five GitHub hosts in
-`config/iron-proxy/proxy.yaml`, and only ever with the placeholder replaced, so
-the exposure is that placeholder and nothing else.
+The listener binds `127.0.0.1:8899` and nothing else. A container still reaches
+it, because the podman VM forwards `host.containers.internal` to the host's
+loopback. The host's LAN address refuses the connection, which matters more than
+it used to: this process holds the real token and honours one shared placeholder.
+
+It forwards only to `github.com` and `api.github.com`, from
+`config/iron-proxy/proxy.yaml`, and only ever with the placeholder replaced.
 
 ### What the sandbox gets
 
@@ -181,24 +183,38 @@ Per bash call, not per container:
 
 | Variable | Value |
 | --- | --- |
-| `HTTPS_PROXY` | `http://host.containers.internal:8899` |
-| `SSL_CERT_FILE` | the proxy CA, mounted read-only |
-| `GIT_SSL_CAINFO` | the same file, which is where git looks |
 | `GH_TOKEN` | the placeholder |
-| `GIT_CONFIG_*` | `credential.https://github.com.helper` set to `!gh auth git-credential` |
+| `PI_PROXY_URL` | `http://host.containers.internal:8899`, read by the gh wrapper |
+| `PI_PROXY_CA` | the proxy CA inside the container, read by the gh wrapper |
+| `GIT_CONFIG_*` | `credential.https://github.com.helper` set to `!gh auth git-credential`, plus `http.https://github.com.proxy` and `http.https://github.com.sslCAInfo` |
+
+There is no `HTTPS_PROXY` and no `SSL_CERT_FILE`. Both are url-scoped to
+`github.com` instead. A global proxy would put every other https client in the
+sandbox behind the allowlist, so one stale entry would read as a network outage
+for a toolchain. Scoping keeps the blast radius on the credential path.
+
+git reads `http.<url>.proxy` and `http.<url>.sslCAInfo` from the `GIT_CONFIG_*`
+entries above and sends `github.com` through the tunnel. Everything else, in git
+and outside it, keeps its own direct egress and never meets the proxy.
+
+`gh` takes its proxy from the environment alone, so the image ships
+`/usr/local/bin/gh`, a six-line wrapper that sets `HTTPS_PROXY` and
+`SSL_CERT_FILE` for its own process and execs `/usr/bin/gh`. Unset, it exits
+non-zero with a message rather than dialling out, because a silent direct
+connection would send the placeholder to GitHub and return a 401 nobody can
+explain. `/usr/local/bin` leads `PATH` so this wrapper wins over a mise shim that
+a repo's `mise.toml` might install.
 
 The environment rides on each `podman exec` rather than sitting on the container,
 because the toolchain install at session start must reach the network directly.
-Provisioning is the one step a dead proxy must not break.
+Provisioning is the one step a dead proxy must not break. It also means the
+values are recomputed per command from one resolution at session start, so a CA
+created later needs a restart to take effect.
 
-`SSL_CERT_FILE` replaces the bundle instead of extending it. Every TLS connection
-this environment permits goes through the proxy, so the proxy CA is the one worth
-trusting, and a connection that skips the proxy fails rather than quietly
-succeeding unauthenticated.
-
-A missing `~/.config/iron-proxy/ca.crt` skips the mount with a warning and
-withholds the whole environment. Half a proxy is a container in which every TLS
-connection fails.
+Nothing is emitted unless the CA resolves to a mountable file, and the container
+is then checked for that mount. A container created before the CA existed keeps
+its old mounts, so it gets a warning that names the fix instead of a
+`SSL_CERT_FILE` pointing at nothing. Half a proxy is worse than none.
 
 `gh` ships in the image rather than arriving from a repo's `mise.toml`, so git
 finds its credential helper in every sandbox, including a scratch checkout that
@@ -208,9 +224,9 @@ declares no tools.
 
 One placeholder for the service, not one per container. Any sandbox can use it,
 for `github.com` and `api.github.com` and nowhere else, because the allowlist
-denies everything else. It is a bearer secret in the weak sense. It is worthless
-outside the proxy, it reaches no other host, and rotating it means editing two
-files and restarting the proxy.
+denies everything else and nothing else in the sandbox is proxied at all. It is a
+bearer secret in the weak sense. It is worthless outside the proxy, it reaches
+no other host, and rotating it means editing two files and restarting the proxy.
 
 ### Substitution, not synthesis
 
@@ -221,13 +237,14 @@ expects without the proxy knowing that git exists. `gh` sends the same
 placeholder as a bearer token.
 
 Rules carry `require_tls: true`, so a plain HTTP request never matches and the
-token never enters cleartext. The allowlist still admits cleartext, so a plain
-HTTP request to an allowed host is forwarded without a credential and fails at
-GitHub.
+token never enters cleartext.
 
-`require` is deliberately off. git asks github.com who it is with no
-Authorization header at all, and a `require` rejection would answer GitHub's 401
-challenge with a 403 that git cannot recover from.
+`require` is deliberately off, for one reason. git asks github.com who it is with
+no Authorization header at all, and a `require` rejection would answer GitHub's
+401 challenge with a 403 that git cannot recover from. The other half of
+`require` is a secret that cannot be read: without it, such a request is
+forwarded with the placeholder and GitHub answers 401, which is only reachable
+when `proxy:start` was handed no token. That task refuses to start without one.
 
 ### The real token
 
@@ -247,8 +264,8 @@ it with launchd. Bring it back with `mise run proxy:start` and check it with
 ### With the proxy down
 
 No sandbox has remote git or gh. There is no fallback: git and gh run inside the
-container, `HTTPS_PROXY` points at a closed port, and nothing on the host is
-consulted at any point.
+container, their proxy settings point at a closed port, the gh wrapper still
+refuses to go direct, and nothing on the host is consulted at any point.
 
 ### What this does not cover
 
@@ -256,24 +273,21 @@ SSH remotes. A remote of the form `git@github.com:owner/repo` uses ssh, which th
 proxy refuses as a non-HTTP protocol, and the container holds no key. HTTPS
 remotes only.
 
-Plain HTTP. `HTTPS_PROXY` covers https alone, so an `http://` request from a
-sandbox goes straight out with no proxy and no policy check, placeholder and all.
-That placeholder is worthless off the proxy, and this ticket adds no egress
-boundary: a sandbox reaches any host directly whenever it wants to. Pointing
-`HTTP_PROXY` at the tunnel would not help, because the tunnel forwards cleartext
-without running the pipeline.
+Egress. This is a credential path, not a boundary. A sandbox reaches any host it
+wants, directly, and that is deliberate: the proxy exists to keep the token off
+the container, not to police what the container does.
 
 ### Scaffolding, and what moves later
 
-Provisioning bypasses the proxy. `mise install` runs in the container with the
-plain environment, so a stopped proxy cannot leave a session with no toolchain.
-That is scaffolding: once mise is proven to trust `SSL_CERT_FILE`, the
-environment can go on the container itself and provisioning can join the proxy
-like everything else.
+The wrapper is scaffolding of a kind. `gh` is the one tool that cannot be scoped
+by url, so the scope is bought with a process wrapper and a PATH ordering. If gh
+ever grows per-host proxy settings, the wrapper and this paragraph both go.
 
 The sandbox also gets an unused copy of iron-proxy, because `mise.toml` installs
 it for the workspace and the workspace is what the container installs. It costs
 a download and does nothing until something needs to test the policy from inside.
+The same file also installs a mise `gh` that the wrapper shadows, so a repo
+declaring gh gets the image's copy on the credential path.
 
 What stays on the host for good: the proxy process, the CA private key, the
 token read, and the four `proxy:*` tasks. None of it is agent code. A sandbox

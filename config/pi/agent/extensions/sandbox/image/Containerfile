@@ -31,6 +31,18 @@ RUN case "$(uname -m)" in \
 	&& rm /tmp/mise.tar.gz \
 	&& mise --version
 
+# gh takes its proxy from the environment alone, so only a wrapper keeps the
+# proxy scoped to gh's own process. It refuses to run unconfigured rather than
+# dialling out directly, which would send the placeholder to GitHub.
+RUN printf '%s\n' \
+	'#!/bin/sh' \
+	'set -eu' \
+	': "${PI_PROXY_URL:?gh needs the sandbox credential proxy, which is not configured}"' \
+	': "${PI_PROXY_CA:?gh needs the sandbox credential proxy CA, which is not configured}"' \
+	'HTTPS_PROXY="$PI_PROXY_URL" SSL_CERT_FILE="$PI_PROXY_CA" exec /usr/bin/gh "$@"' \
+	> /usr/local/bin/gh \
+	&& chmod 0755 /usr/local/bin/gh
+
 # uid/gid 1000 is what `--userns=keep-id:uid=1000,gid=1000` maps the host user to.
 # /mise and /cache are volume mount points; owning them here gives a fresh volume
 # the right owner when podman copies the image directory into it. The empty mise

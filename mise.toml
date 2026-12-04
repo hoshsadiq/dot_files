@@ -3,9 +3,11 @@
 sops = "latest"
 age = "latest"
 # gh reads the operator's token on the host and presents the placeholder in the
-# sandbox. The sandbox installs it from this file, so git has a credential
-# helper there.
+# sandbox. In a sandbox the image ships its own gh behind a wrapper, which wins
+# on PATH, so a shim from this file cannot bypass the proxy.
 "github:cli/cli" = "latest"
+# Used by the proxy tasks below.
+"github:jqlang/jq" = "latest"
 # The credential proxy itself. One instance on the host, shared by every sandbox.
 "github:paradigmxyz/iron-proxy" = "latest"
 # Backend providers. mise installs these only when a config declares them, and
@@ -22,7 +24,8 @@ uv = "latest"
 [tasks."proxy:ca"]
 description = "Generate the proxy CA the sandbox trusts, once"
 run = """
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 ca="$(jq -r '.proxy.caCert' config/pi/agent/extensions/sandbox/config.json)"
 ca="${ca/#~/$HOME}"
 dir="$(dirname "$ca")"
@@ -42,7 +45,8 @@ chmod 600 "$dir/ca.key"
 description = "Start the host proxy every sandbox authenticates through"
 depends = ["proxy:ca"]
 run = """
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 config=config/pi/agent/extensions/sandbox/config.json
 placeholder="$(jq -r '.proxy.placeholder // ""' "$config")"
 url="$(jq -r '.proxy.url // ""' "$config")"
@@ -78,32 +82,43 @@ if [ -z "$token" ]; then
 	echo "gh auth token returned nothing; run gh auth login on the host first" >&2
 	exit 1
 fi
+# Appended, never truncated: the log is the only record of what the proxy saw.
 log="$dir/proxy.log"
-install -m 600 /dev/null "$log"
+[ -f "$log" ] || install -m 600 /dev/null "$log"
+# Loopback, because the podman VM reaches host.containers.internal through a
+# forwarder that dials 127.0.0.1 on this host. A wildcard bind would also hand a
+# credential injector to everything on the LAN.
 (
 	IRON_GITHUB_TOKEN="$token" \
 	IRON_TLS_CA_CERT="$ca" \
 	IRON_TLS_CA_KEY="$dir/ca.key" \
-	IRON_PROXY_TUNNEL_LISTEN="0.0.0.0:$port" \
+	IRON_PROXY_TUNNEL_LISTEN="127.0.0.1:$port" \
 		nohup iron-proxy -config config/iron-proxy/proxy.yaml >>"$log" 2>&1 &
 	printf '%s' "$!" >"$pidfile"
 )
+pid="$(cat "$pidfile")"
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+	kill -0 "$pid" 2>/dev/null || break
 	if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
-		printf 'listening: pid %s, port %s\n' "$(cat "$pidfile")" "$port"
+		printf 'listening: pid %s, port %s\n' "$pid" "$port"
 		exit 0
 	fi
 	sleep 0.5
 done
+if kill -0 "$pid" 2>/dev/null; then
+	echo "proxy is alive but never answered on port $port" >&2
+else
+	echo "the proxy exited; a stale pidfile is all that is left (pid $pid)" >&2
+fi
 tail -5 "$log" >&2
-echo "proxy did not start on port $port" >&2
 exit 1
 """
 
 [tasks."proxy:stop"]
 description = "Stop the host proxy, which leaves every sandbox without remote git"
 run = """
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 ca="$(jq -r '.proxy.caCert' config/pi/agent/extensions/sandbox/config.json)"
 pidfile="$(dirname "${ca/#~/$HOME}")/proxy.pid"
 if [ ! -f "$pidfile" ]; then
@@ -126,7 +141,8 @@ rm -f "$pidfile"
 [tasks."proxy:status"]
 description = "Report whether the host proxy is up"
 run = """
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 config=config/pi/agent/extensions/sandbox/config.json
 url="$(jq -r '.proxy.url' "$config")"
 ca="$(jq -r '.proxy.caCert' "$config")"

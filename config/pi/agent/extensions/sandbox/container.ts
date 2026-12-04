@@ -24,7 +24,6 @@ export interface ProxySettings {
 	placeholder: string;
 }
 
-/** What a sandboxed command needs to reach the proxy, and the CA it trusts. */
 export interface ProxySetup {
 	env: Record<string, string>;
 	mount?: Mount;
@@ -138,10 +137,14 @@ function mountsOf(config: Record<string, unknown>, key: keyof SandboxSettings["m
 
 function proxyOf(defaults: Record<string, unknown>): ProxySettings | undefined {
 	const proxy = defaults.proxy;
-	if (!proxy || typeof proxy !== "object") return undefined;
-	const { url, caCert, placeholder } = proxy as Record<string, unknown>;
-	if (typeof url !== "string" || typeof caCert !== "string" || typeof placeholder !== "string") return undefined;
-	if (!url || !caCert || !placeholder) return undefined;
+	if (proxy === undefined) return undefined;
+	const { url, caCert, placeholder } = (proxy ?? {}) as Record<string, unknown>;
+	if (typeof url !== "string" || typeof caCert !== "string" || typeof placeholder !== "string") {
+		throw new SandboxUnavailableError("sandbox config needs proxy.url, proxy.caCert and proxy.placeholder");
+	}
+	if (!url || !caCert || !placeholder) {
+		throw new SandboxUnavailableError("sandbox config has an empty proxy.url, proxy.caCert or proxy.placeholder");
+	}
 	return { url, caCert, placeholder };
 }
 
@@ -301,9 +304,15 @@ export function resolveReadOnlyMounts(
 }
 
 /**
- * The environment a sandboxed command needs to reach the shared proxy. Nothing
- * is emitted unless the CA resolves to a mountable file: a half configured
- * proxy leaves every TLS connection in the container failing.
+ * The environment that puts one sandboxed command in front of the proxy.
+ *
+ * It routes github.com and nothing else: git gets a url-scoped proxy, and gh
+ * gets the variables its wrapper reads. Everything else in the sandbox keeps
+ * its own direct egress, so a stale allowlist entry can never look like a
+ * network outage to a toolchain.
+ *
+ * Nothing is emitted unless the CA resolves to a mountable file, because a
+ * proxy without a trusted CA fails every request it is handed.
  */
 export function resolveProxy(settings: SandboxSettings): ProxySetup {
 	const proxy = settings.proxy;
@@ -312,24 +321,27 @@ export function resolveProxy(settings: SandboxSettings): ProxySetup {
 	const mount = mounts[0];
 	if (!mount) {
 		const reason = warnings[0] ?? `${proxy.caCert} does not exist on this host`;
-		return { env: {}, warning: `${reason}, so remote git and gh have no credentials` };
+		return { env: {}, warning: `${reason}, so git and gh have no credential path` };
 	}
 	return {
 		env: {
-			HTTPS_PROXY: proxy.url,
-			// Replacing the bundle, not extending it: every TLS connection this
-			// environment allows goes through the proxy, so the proxy CA is the
-			// only one worth trusting.
-			SSL_CERT_FILE: mount.destination,
-			GIT_SSL_CAINFO: mount.destination,
 			GH_TOKEN: proxy.placeholder,
+			// Read by the gh wrapper in the image. gh takes its proxy from the
+			// environment only, so this is the one tool that cannot be scoped by
+			// url, and the wrapper is what keeps the scope to gh's own process.
+			PI_PROXY_URL: proxy.url,
+			PI_PROXY_CA: mount.destination,
 			// An empty value resets the helper list, so gh alone answers for
 			// github.com however the mounted gitconfig is configured.
-			GIT_CONFIG_COUNT: "2",
+			GIT_CONFIG_COUNT: "4",
 			GIT_CONFIG_KEY_0: "credential.helper",
 			GIT_CONFIG_VALUE_0: "",
 			GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
 			GIT_CONFIG_VALUE_1: "!gh auth git-credential",
+			GIT_CONFIG_KEY_2: "http.https://github.com.proxy",
+			GIT_CONFIG_VALUE_2: proxy.url,
+			GIT_CONFIG_KEY_3: "http.https://github.com.sslCAInfo",
+			GIT_CONFIG_VALUE_3: mount.destination,
 		},
 		mount,
 	};
@@ -415,8 +427,10 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings): s
 		// on demand would drill the operator's whole toolset into every repo volume.
 		MISE_AUTO_INSTALL: "false",
 		// mise installs the workspace tools at container start, but a bare
-		// `go build` only finds them when the shim directory leads PATH.
-		PATH: `/mise/data/shims:${CONTAINER_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
+		// `go build` only finds them when the shim directory leads PATH. It sits
+		// behind /usr/local/bin so the gh wrapper there wins over a mise gh that a
+		// repo happens to declare, which would otherwise dial out unproxied.
+		PATH: `/usr/local/bin:/mise/data/shims:${CONTAINER_HOME}/.local/bin:/usr/bin:/bin`,
 		GOCACHE: "/cache/go-build",
 		GOMODCACHE: "/cache/go-mod",
 		npm_config_cache: "/cache/npm",
@@ -445,15 +459,29 @@ async function containerStatus(name: string): Promise<string> {
 	return state.stdout.trim();
 }
 
-export async function createContainer(names: SandboxNames, settings: SandboxSettings): Promise<string[]> {
+/**
+ * Whether an existing container already carries a mount. A container created
+ * before the CA existed keeps its old mounts, so the env that names that CA has
+ * to be withheld rather than handed to a command that cannot use it.
+ */
+export async function containerHasMount(name: string, destination: string): Promise<boolean> {
+	const result = await podman(["container", "inspect", "--format", "{{range .Mounts}}{{.Destination}}\n{{end}}", name]);
+	if (result.code !== 0) return false;
+	return result.stdout.split("\n").some((line) => line.trim() === destination);
+}
+
+export async function createContainer(
+	names: SandboxNames,
+	settings: SandboxSettings,
+	proxyMount?: Mount,
+): Promise<string[]> {
 	const entries = [
 		...settings.mounts.readOnly.map((path) => ({ path, required: false })),
 		...settings.mounts.repoReadOnly.map((path) => ({ path, required: true })),
 		...settings.mounts.credentials.map((path) => ({ path, required: true, credential: true })),
 	];
 	const { mounts, warnings } = resolveReadOnlyMounts(entries);
-	const proxy = resolveProxy(settings).mount;
-	if (proxy) mounts.push(proxy);
+	if (proxyMount) mounts.push(proxyMount);
 	logLines(names, warnings);
 	mkdirSync(names.scratchDir, { recursive: true, mode: 0o700 });
 	const args = [
@@ -605,10 +633,14 @@ async function runMiseInstall(names: SandboxNames): Promise<string[]> {
  * already running for this repo is reused. The lock covers creation too, so two
  * sessions starting together cannot race on one container name.
  */
-export async function ensureSandbox(names: SandboxNames, settings: SandboxSettings): Promise<string[]> {
+export async function ensureSandbox(
+	names: SandboxNames,
+	settings: SandboxSettings,
+	proxyMount?: Mount,
+): Promise<string[]> {
 	return withRepoLock(names.lockFile, async () => {
 		let warnings: string[] = [];
-		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings);
+		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings, proxyMount);
 		if (!(await containerRunning(names.container))) {
 			const result = await podman(["start", names.container], 2 * 60 * 1000);
 			if (result.code !== 0) {
@@ -669,11 +701,13 @@ async function classifyExit(
  *
  * `sandboxEnv` rides on each exec rather than on the container, so the toolchain
  * install that runs alongside a session keeps reaching the network directly.
- * Provisioning is the one step that must not depend on the proxy being up.
+ * Provisioning is the one step that must not depend on the proxy being up. It is
+ * read per call, so a session that finds the proxy usable only after the
+ * container is up still puts it in front of the next command.
  */
 export function createSandboxBashOperations(
 	names: SandboxNames,
-	sandboxEnv: Record<string, string> = {},
+	sandboxEnv: () => Record<string, string> = () => ({}),
 ): BashOperations {
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
@@ -681,7 +715,7 @@ export function createSandboxBashOperations(
 			const pidFile = `/tmp/pi-sbx-${randomUUID()}.pid`;
 			const args = ["exec", "--workdir", cwd || names.workspace];
 			for (const [key, value] of forwardedEnvironment(env)) args.push("--env", `${key}=${value}`);
-			for (const [key, value] of Object.entries(sandboxEnv)) args.push("--env", `${key}=${value}`);
+			for (const [key, value] of Object.entries(sandboxEnv())) args.push("--env", `${key}=${value}`);
 			// setsid gives the command its own process group so a cancelled call can be
 			// killed whole. The wrapper runs the command as a child and waits on it with
 			// stderr dropped, so a signal death reports 128 + signal quietly.
