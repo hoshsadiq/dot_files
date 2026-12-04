@@ -5,47 +5,63 @@ import {
 	ensureSandbox,
 	loadSandboxSettings,
 	SandboxUnavailableError,
+	type SandboxSettings,
 	sandboxNames,
 } from "./container.ts";
 
 /**
  * Routes the `bash` tool and `!` commands into a per-repo Podman container.
- * Without that container, bash refuses to run: the host is never the fallback.
+ * A missing container, a broken config or a failed start refuses bash. pi's
+ * loader swallows an extension that throws at load time and keeps the built-in
+ * bash, so every failure here is registered, never raised.
  */
 export default function (pi: ExtensionAPI) {
 	const workspace = process.cwd();
-	if (!loadSandboxSettings(workspace).enabled) return;
+	let settings: SandboxSettings | undefined;
+	let configError: string | undefined;
+	try {
+		settings = loadSandboxSettings(workspace);
+	} catch (error) {
+		configError = error instanceof Error ? error.message : String(error);
+	}
+	if (settings && !settings.enabled) return;
 
 	let operations: BashOperations | undefined;
 	// One provisioning run per session. A bash call only waits on it, never
 	// restarts a container someone stopped.
 	let preparation: Promise<string[]> | undefined;
 
-	const start = (): Promise<string[]> => {
-		if (!preparation) {
-			return Promise.reject(new SandboxUnavailableError("the sandbox is not ready for this session"));
+	async function ready(): Promise<void> {
+		if (configError) throw new SandboxUnavailableError(configError);
+		if (!preparation || !operations) {
+			throw new SandboxUnavailableError("the sandbox is not ready for this session");
 		}
-		return preparation;
-	};
+		await preparation;
+	}
 
 	const delegate: BashOperations = {
 		exec: async (command, cwd, options) => {
-			await start();
+			await ready();
 			if (!operations) throw new SandboxUnavailableError("the sandbox is not ready for this session");
 			return operations.exec(command, cwd, options);
 		},
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
-		const settings = loadSandboxSettings(workspace, { projectTrusted: ctx.isProjectTrusted() });
-		const names = sandboxNames(workspace, settings);
-		operations = createSandboxBashOperations(names);
-		ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("muted", `Sandbox: starting ${names.container}`));
-		preparation = ensureSandbox(names, settings);
+		if (configError) {
+			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("error", "Sandbox: misconfigured"));
+			ctx.ui.notify(`Sandbox unavailable, bash will refuse to run: ${configError}`, "error");
+			return;
+		}
 		try {
-			const refusals = await preparation;
+			const resolved = loadSandboxSettings(workspace, { projectTrusted: ctx.isProjectTrusted() });
+			const names = sandboxNames(workspace, resolved);
+			operations = createSandboxBashOperations(names);
+			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("muted", `Sandbox: starting ${names.container}`));
+			preparation = ensureSandbox(names, resolved);
+			const warnings = await preparation;
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
-			for (const refusal of refusals) ctx.ui.notify(`Sandbox mount ${refusal}`, "warning");
+			for (const warning of warnings) ctx.ui.notify(`Sandbox mount ${warning}`, "warning");
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("error", "Sandbox: unavailable"));
@@ -54,17 +70,28 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	const bash = createBashTool(workspace, { operations: delegate });
+	// pi's bash tool reads the session from a fifth argument its declared type
+	// stops short of, and that argument is what puts PI_* into the environment.
+	type BashParams = Parameters<typeof bash.execute>[1];
+	type BashUpdate = Parameters<typeof bash.execute>[3];
+	const runBash = bash.execute as unknown as (
+		id: string,
+		params: BashParams,
+		signal: AbortSignal | undefined,
+		onUpdate: BashUpdate,
+		ctx: unknown,
+	) => Promise<Awaited<ReturnType<typeof bash.execute>>>;
 
 	pi.registerTool({
 		...bash,
-		async execute(id, params, signal, onUpdate) {
-			await start();
-			return bash.execute(id, params, signal, onUpdate);
+		async execute(id, params, signal, onUpdate, ctx) {
+			await ready();
+			return runBash(id, params, signal, onUpdate, ctx);
 		},
 	});
 
 	pi.on("user_bash", async () => {
-		await start();
+		await ready();
 		return { operations: delegate };
 	});
 }

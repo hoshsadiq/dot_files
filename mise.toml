@@ -22,8 +22,11 @@ podman ps -aq --filter label=pi-sbx.repo --filter status=exited | while read -r 
 	printf 'removing container %s\n' "$container"
 	podman rm "$container" >/dev/null
 done
+# pi-sbx-cache is shared by every repo, so it is never pruned by name.
+cache="$(jq -r .volumes.cache config/pi/agent/extensions/sandbox/config.json)"
 podman volume ls -q --filter dangling=true --filter name=pi-sbx | while read -r volume; do
 	[ -n "$volume" ] || continue
+	[ "$volume" = "$cache" ] && continue
 	printf 'removing volume %s\n' "$volume"
 	podman volume rm "$volume" >/dev/null
 done
