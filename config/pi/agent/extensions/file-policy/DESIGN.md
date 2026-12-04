@@ -89,6 +89,15 @@ the case of a file that exists and comparing inodes, and folds only when it does
 A unit check reads the sources and fails if any other file compares paths or
 folds case, so the next comparison cannot skip it.
 
+`paths.test.ts` sits beside the module and holds the filesystem facts the design
+rests on, checked rather than assumed. Run it with
+`node --test config/pi/agent/extensions/file-policy/paths.test.ts`. The most
+important one: on this volume `realpath` returns the spelling it was given, so
+`realpathSync("foo")` and `realpathSync("Foo")` differ as strings while naming
+one directory. Canonical paths therefore cannot be compared as text, and the
+allow side proves a folded match by inode. If a future macOS returns on-disk
+casing instead, that test fails and says so.
+
 The `read` tool has one more habit. When the exact name is missing it falls back
 to other spellings: a narrow no-break space before `AM` or `PM`, the NFD form
 macOS stores, and curly quotes. The policy picks the same first existing
