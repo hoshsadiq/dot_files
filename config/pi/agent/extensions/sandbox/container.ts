@@ -12,7 +12,7 @@ export interface SandboxSettings {
 	cpus: number;
 	pidsLimit: number;
 	volumes: { cache: string; mise: string; modules: string };
-	mounts: { readOnly: string[]; repoReadOnly: string[] };
+	mounts: { readOnly: string[]; repoReadOnly: string[]; credentials: string[] };
 }
 
 export interface SandboxNames {
@@ -24,6 +24,8 @@ export interface SandboxNames {
 	modulesVolume: string;
 	lockFile: string;
 	logFile: string;
+	/** Host side /tmp for this container, so its scratch files are readable here. */
+	scratchDir: string;
 }
 
 export interface Mount {
@@ -72,6 +74,13 @@ const SECRETS = [
 
 /** Host caches: volumes replace them, so a mount would only hide the wrong data. */
 const HOST_CACHES = [".cache", ".local/share/mise", ".local/state", "Library/Caches"];
+
+/**
+ * Denied by default, yet usable when a trusted repo names them read-only. A
+ * cluster-backed repo cannot lint, diff or deploy without its kubeconfig, and
+ * the alternative is running kubectl on the host instead of in the sandbox.
+ */
+const CREDENTIAL_ROOTS = [".kube", ".aws", ".config/gcloud", ".docker/config.json"];
 
 /** Host binaries: wrong architecture for the container. */
 const HOST_BINARIES = ["/bin", "/sbin", "/usr", "/lib", "/lib64", "/opt/homebrew", "/nix", "/etc"];
@@ -134,6 +143,8 @@ function buildSettings(defaults: Record<string, unknown>, override: Record<strin
 		mounts: {
 			readOnly: [...mountsOf(defaults, "readOnly"), ...mountsOf(override, "readOnly")],
 			repoReadOnly: [...mountsOf(defaults, "repoReadOnly"), ...mountsOf(override, "repoReadOnly")],
+			// Credentials are never a default. Only a trusted repo may ask, by name.
+			credentials: mountsOf(override, "credentials"),
 		},
 	};
 }
@@ -168,6 +179,7 @@ export function sandboxNames(workspace: string, settings: SandboxSettings): Sand
 		modulesVolume: `${settings.volumes.modules}-${repo}`,
 		lockFile: join(tmpdir(), "pi-sbx-locks", `${repo}.lock`),
 		logFile: join(tmpdir(), "pi-sbx-logs", `${repo}.log`),
+		scratchDir: join(tmpdir(), "pi-scratch", `pi-sbx-${repo}`),
 	};
 }
 
@@ -219,7 +231,17 @@ function refusalReason(configured: string, resolved: string): string | undefined
  * A repo-requested source that does not resolve is an error, a configured
  * default that does not resolve is skipped, and a denied source is logged.
  */
-export function resolveReadOnlyMounts(entries: Array<{ path: string; required: boolean }>): MountResolution {
+/** A path a trusted repo may mount despite the deny list, pinned to known roots. */
+function credentialAllowed(resolved: string): boolean {
+	return CREDENTIAL_ROOTS.some((label) => {
+		const root = join(homedir(), label);
+		return isUnder(resolved, hostPath(root) ?? root);
+	});
+}
+
+export function resolveReadOnlyMounts(
+	entries: Array<{ path: string; required: boolean; credential?: boolean }>,
+): MountResolution {
 	const mounts: Mount[] = [];
 	const warnings: string[] = [];
 	for (const entry of entries) {
@@ -228,6 +250,15 @@ export function resolveReadOnlyMounts(entries: Array<{ path: string; required: b
 		if (!resolved) {
 			if (entry.required) throw new SandboxUnavailableError(`sandbox mount source does not exist: ${entry.path}`);
 			warnings.push(`skipped: ${entry.path} does not exist on this host`);
+			continue;
+		}
+		if (entry.credential) {
+			if (!credentialAllowed(resolved)) {
+				warnings.push(`${entry.path} refused: not a known credential path`);
+				continue;
+			}
+			mounts.push({ source: resolved, destination: containerDestination(absolute) });
+			warnings.push(`mounted credential ${entry.path} read-only`);
 			continue;
 		}
 		const reason = refusalReason(absolute, resolved);
@@ -329,9 +360,11 @@ export async function createContainer(names: SandboxNames, settings: SandboxSett
 	const entries = [
 		...settings.mounts.readOnly.map((path) => ({ path, required: false })),
 		...settings.mounts.repoReadOnly.map((path) => ({ path, required: true })),
+		...settings.mounts.credentials.map((path) => ({ path, required: true, credential: true })),
 	];
 	const { mounts, warnings } = resolveReadOnlyMounts(entries);
 	logLines(names, warnings);
+	mkdirSync(names.scratchDir, { recursive: true, mode: 0o700 });
 	const args = [
 		"create",
 		"--name",
@@ -353,8 +386,7 @@ export async function createContainer(names: SandboxNames, settings: SandboxSett
 		"ALL",
 		"--security-opt",
 		"no-new-privileges",
-		"--tmpfs",
-		"/tmp:rw,mode=1777",
+
 		"--workdir",
 		names.workspace,
 		"--label",
@@ -369,6 +401,10 @@ export async function createContainer(names: SandboxNames, settings: SandboxSett
 		`${names.miseVolume}:/mise:rw`,
 		"--volume",
 		`${names.cacheVolume}:/cache:rw`,
+		// The container's /tmp is this session's scratch directory on the host, so
+		// a file written inside is readable here, and it is wiped like any scratch.
+		"--volume",
+		`${names.scratchDir}:/tmp:rw,z`,
 	];
 	for (const mount of mounts) args.push("--volume", `${mount.source}:${mount.destination}:ro`);
 	args.push(...containerEnvironment(names, settings));
