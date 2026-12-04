@@ -79,7 +79,8 @@ different string than the tool opens is how a path passes as in-project while
 the tool reads a secret.
 
 The deny list is then tested against the path as written and against the
-resolved path. On this machine `~/.ssh/config` is a symlink into the dotfiles
+resolved path, and the comparison folds case, because `~/.SSH` and `~/.ssh` are
+one directory on a case-insensitive volume. On this machine `~/.ssh/config` is a symlink into the dotfiles
 repo, so the resolved path alone would leave that file readable.
 
 The `read` tool has one more habit. When the exact name is missing it falls back
@@ -172,7 +173,8 @@ operator sees it before the first refusal.
 - This is a policy inside a process, not an operating system boundary. Anything
   running outside the pi process, bash included, is unaffected.
 - A recursive search pays for a directory walk, so a very large tree is refused
-  rather than searched. Narrow the root, or grant a smaller directory.
+  rather than searched. Narrow the root. A grant does not help, because the walk
+  runs before any grant is consulted.
 - A tool from another source is not inspected. That includes MCP tools, custom
   tools and `bash`.
 - Windows path forms are not normalised, so the parity with pi's resolver holds

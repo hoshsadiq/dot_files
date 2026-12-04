@@ -50,6 +50,13 @@ export interface DenyEntry {
 	/** The text as written in config.json, because the reason must name it. */
 	label: string;
 	path: string;
+	/** Lower-cased, because macOS keeps ~/.SSH and ~/.ssh the same directory. */
+	folded: string;
+}
+
+/** Deny matching folds case. On a case-insensitive volume ~/.SSH is ~/.ssh. */
+function fold(path: string): string {
+	return path.toLowerCase();
 }
 
 export interface Grants {
@@ -181,7 +188,10 @@ export function loadConfig(path: string): PolicyConfig {
 export function buildPolicy(config: PolicyConfig): Policy {
 	return {
 		config,
-		deny: config.denyPaths.map((label) => ({ label, path: canonicalise(label) })),
+		deny: config.denyPaths.map((label) => {
+			const path = canonicalise(label);
+			return { label, path, folded: fold(path) };
+		}),
 		patterns: config.denyPatterns,
 		globalGrants: [],
 		projectGrants: [],
@@ -223,11 +233,11 @@ export function readPathCandidates(lexical: string): string[] {
 export function denyEntryFor(policy: Policy, ...paths: string[]): DenyEntry | undefined {
 	for (const path of paths) {
 		for (const entry of policy.deny) {
-			if (isInside(entry.path, path)) return entry;
+			if (isInside(entry.folded, fold(path))) return entry;
 		}
 		const name = basename(path);
 		for (const pattern of policy.patterns) {
-			if (patternMatches(pattern, name)) return { label: pattern, path };
+			if (patternMatches(pattern, name)) return { label: pattern, path, folded: fold(path) };
 		}
 	}
 	return undefined;
@@ -241,7 +251,7 @@ export function denyEntryFor(policy: Policy, ...paths: string[]): DenyEntry | un
 export function denyInside(policy: Policy, ...paths: string[]): DenyEntry | undefined {
 	for (const path of paths) {
 		for (const entry of policy.deny) {
-			if (isInside(path, entry.path)) return entry;
+			if (isInside(fold(path), entry.folded)) return entry;
 		}
 	}
 	return undefined;
