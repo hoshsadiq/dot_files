@@ -13,6 +13,22 @@ export interface SandboxSettings {
 	pidsLimit: number;
 	volumes: { cache: string; mise: string; modules: string };
 	mounts: { readOnly: string[]; repoReadOnly: string[]; credentials: string[] };
+	proxy?: ProxySettings;
+}
+
+/** The shared host proxy a sandbox authenticates through, never with a real token. */
+export interface ProxySettings {
+	url: string;
+	/** The proxy CA, mounted read-only so the container can verify minted certs. */
+	caCert: string;
+	placeholder: string;
+}
+
+/** What a sandboxed command needs to reach the proxy, and the CA it trusts. */
+export interface ProxySetup {
+	env: Record<string, string>;
+	mount?: Mount;
+	warning?: string;
 }
 
 export interface SandboxNames {
@@ -120,6 +136,15 @@ function mountsOf(config: Record<string, unknown>, key: keyof SandboxSettings["m
 	return Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
 }
 
+function proxyOf(defaults: Record<string, unknown>): ProxySettings | undefined {
+	const proxy = defaults.proxy;
+	if (!proxy || typeof proxy !== "object") return undefined;
+	const { url, caCert, placeholder } = proxy as Record<string, unknown>;
+	if (typeof url !== "string" || typeof caCert !== "string" || typeof placeholder !== "string") return undefined;
+	if (!url || !caCert || !placeholder) return undefined;
+	return { url, caCert, placeholder };
+}
+
 function readOverride(workspace: string, projectTrusted: boolean): Record<string, unknown> {
 	return projectTrusted ? (readJson(join(workspace, ".pi", "sandbox.json")) ?? {}) : {};
 }
@@ -146,6 +171,10 @@ function buildSettings(defaults: Record<string, unknown>, override: Record<strin
 			// Credentials are never a default. Only a trusted repo may ask, by name.
 			credentials: mountsOf(override, "credentials"),
 		},
+		// A repo may not redirect the proxy or name its own CA. There is one
+		// proxy, and letting a config point the sandbox elsewhere would hand the
+		// placeholder to whatever answers.
+		proxy: proxyOf(defaults),
 	};
 }
 
@@ -271,6 +300,41 @@ export function resolveReadOnlyMounts(
 	return { mounts, warnings };
 }
 
+/**
+ * The environment a sandboxed command needs to reach the shared proxy. Nothing
+ * is emitted unless the CA resolves to a mountable file: a half configured
+ * proxy leaves every TLS connection in the container failing.
+ */
+export function resolveProxy(settings: SandboxSettings): ProxySetup {
+	const proxy = settings.proxy;
+	if (!proxy) return { env: {} };
+	const { mounts, warnings } = resolveReadOnlyMounts([{ path: proxy.caCert, required: false }]);
+	const mount = mounts[0];
+	if (!mount) {
+		const reason = warnings[0] ?? `${proxy.caCert} does not exist on this host`;
+		return { env: {}, warning: `${reason}, so remote git and gh have no credentials` };
+	}
+	return {
+		env: {
+			HTTPS_PROXY: proxy.url,
+			// Replacing the bundle, not extending it: every TLS connection this
+			// environment allows goes through the proxy, so the proxy CA is the
+			// only one worth trusting.
+			SSL_CERT_FILE: mount.destination,
+			GIT_SSL_CAINFO: mount.destination,
+			GH_TOKEN: proxy.placeholder,
+			// An empty value resets the helper list, so gh alone answers for
+			// github.com however the mounted gitconfig is configured.
+			GIT_CONFIG_COUNT: "2",
+			GIT_CONFIG_KEY_0: "credential.helper",
+			GIT_CONFIG_VALUE_0: "",
+			GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
+			GIT_CONFIG_VALUE_1: "!gh auth git-credential",
+		},
+		mount,
+	};
+}
+
 function logLines(names: SandboxNames, lines: string[]): void {
 	if (lines.length === 0) return;
 	mkdirSync(dirname(names.logFile), { recursive: true });
@@ -388,6 +452,8 @@ export async function createContainer(names: SandboxNames, settings: SandboxSett
 		...settings.mounts.credentials.map((path) => ({ path, required: true, credential: true })),
 	];
 	const { mounts, warnings } = resolveReadOnlyMounts(entries);
+	const proxy = resolveProxy(settings).mount;
+	if (proxy) mounts.push(proxy);
 	logLines(names, warnings);
 	mkdirSync(names.scratchDir, { recursive: true, mode: 0o700 });
 	const args = [
@@ -600,14 +666,22 @@ async function classifyExit(
 /**
  * The only bash backend: every command is a `podman exec`. A container that is
  * not running is an error, never a reason to fall back to the host.
+ *
+ * `sandboxEnv` rides on each exec rather than on the container, so the toolchain
+ * install that runs alongside a session keeps reaching the network directly.
+ * Provisioning is the one step that must not depend on the proxy being up.
  */
-export function createSandboxBashOperations(names: SandboxNames): BashOperations {
+export function createSandboxBashOperations(
+	names: SandboxNames,
+	sandboxEnv: Record<string, string> = {},
+): BashOperations {
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
 			if (signal?.aborted) throw new Error("aborted");
 			const pidFile = `/tmp/pi-sbx-${randomUUID()}.pid`;
 			const args = ["exec", "--workdir", cwd || names.workspace];
 			for (const [key, value] of forwardedEnvironment(env)) args.push("--env", `${key}=${value}`);
+			for (const [key, value] of Object.entries(sandboxEnv)) args.push("--env", `${key}=${value}`);
 			// setsid gives the command its own process group so a cancelled call can be
 			// killed whole. The wrapper runs the command as a child and waits on it with
 			// stderr dropped, so a signal death reports 128 + signal quietly.

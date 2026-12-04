@@ -4,6 +4,7 @@ import {
 	createSandboxBashOperations,
 	ensureSandbox,
 	loadSandboxSettings,
+	resolveProxy,
 	SandboxUnavailableError,
 	type SandboxSettings,
 	sandboxNames,
@@ -56,12 +57,14 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const resolved = loadSandboxSettings(workspace, { projectTrusted: ctx.isProjectTrusted() });
 			const names = sandboxNames(workspace, resolved);
-			operations = createSandboxBashOperations(names);
+			const proxy = resolveProxy(resolved);
+			operations = createSandboxBashOperations(names, proxy.env);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("muted", `Sandbox: starting ${names.container}`));
 			preparation = ensureSandbox(names, resolved);
 			const warnings = await preparation;
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
 			for (const warning of warnings) ctx.ui.notify(`Sandbox mount ${warning}`, "warning");
+			if (proxy.warning) ctx.ui.notify(`Sandbox proxy: ${proxy.warning}`, "warning");
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("error", "Sandbox: unavailable"));

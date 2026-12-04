@@ -9,6 +9,11 @@
 		"mise": "pi-sbx-mise",
 		"modules": "pi-sbx-modules"
 	},
+	"proxy": {
+		"url": "http://host.containers.internal:8899",
+		"caCert": "~/.config/iron-proxy/ca.crt",
+		"placeholder": "pi-sbx-github-placeholder"
+	},
 	"mounts": {
 		"readOnly": ["~/.gitconfig", "~/.config/git/ignore", "~/.config/mise/config.toml"]
 	}

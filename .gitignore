@@ -7,6 +7,7 @@ config/tmux/plugins
 # Local harness state: skills, sessions and transcripts installed per machine.
 # The tracked copies live in config/agent and config/pi.
 .claude/
+.omo/
 .pi/
 .juggler/
 .playwright-mcp/
