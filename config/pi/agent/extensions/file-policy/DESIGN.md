@@ -178,6 +178,12 @@ operator sees it before the first refusal.
 - Windows path forms are not normalised, so the parity with pi's resolver holds
   on POSIX only.
 
+## Pointing a run at another config
+
+`PI_FILE_POLICY_CONFIG` names a different `config.json`. The evidence suite uses
+it so a run writes its own grant file and log into a fixture rather than the
+operator's. Only the process environment can set it, which a model cannot reach.
+
 ## Activation
 
 `install/pi-setup.sh` symlinks the extension into `~/.pi/agent/extensions/`.

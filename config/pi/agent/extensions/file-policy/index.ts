@@ -36,7 +36,11 @@ const OUTCOMES = [
  */
 const GRANTS = OUTCOMES.filter((outcome) => outcome !== "deny");
 
-const CONFIG_PATH = join(import.meta.dirname, "config.json");
+/**
+ * A test run points this at its own config so it never writes the operator's
+ * real grant file or log. Nothing a model can do sets an environment variable.
+ */
+const CONFIG_PATH = process.env.PI_FILE_POLICY_CONFIG || join(import.meta.dirname, "config.json");
 
 export default function (pi: ExtensionAPI) {
 	const sessions = new Map<string, Grants>();
