@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -303,6 +303,28 @@ function podman(args: string[], timeoutMs = 0): Promise<PodmanResult> {
 	});
 }
 
+/**
+ * The shared git directory for a checkout, when it sits outside it. A linked
+ * worktree stores only a `gitdir:` pointer in .git, so without this every git
+ * command inside the sandbox fails with "not a git repository".
+ */
+export function gitCommonDir(workspace: string): string | undefined {
+	let reported: string;
+	try {
+		reported = execFileSync("git", ["-C", workspace, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		});
+	} catch {
+		return undefined;
+	}
+	const path = reported.trim();
+	if (!path) return undefined;
+	const real = hostPath(path);
+	if (!real || isUnder(real, workspace)) return undefined;
+	return real;
+}
+
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
@@ -397,7 +419,7 @@ export async function createContainer(names: SandboxNames, settings: SandboxSett
 		"--label",
 		`pi-sbx.workspace=${names.workspace}`,
 		"--volume",
-		`${names.workspace}:${names.workspace}:rw`,
+		`${names.workspace}:${names.workspace}:rw,z`,
 		"--volume",
 		`${names.modulesVolume}:${names.workspace}/node_modules:rw`,
 		"--volume",
@@ -409,7 +431,11 @@ export async function createContainer(names: SandboxNames, settings: SandboxSett
 		"--volume",
 		`${names.scratchDir}:/tmp:rw,z`,
 	];
-	for (const mount of mounts) args.push("--volume", `${mount.source}:${mount.destination}:ro`);
+	// A linked worktree keeps its git metadata outside the workspace, in the
+	// parent repo, so the directory the client would have detached otherwise.
+	const gitDir = gitCommonDir(names.workspace);
+	if (gitDir) args.push("--volume", `${gitDir}:${gitDir}:rw,z`);
+	for (const mount of mounts) args.push("--volume", `${mount.source}:${mount.destination}:ro,z`);
 	args.push(...containerEnvironment(names, settings));
 	args.push(settings.image, "sleep", "infinity");
 	const result = await podman(args, 5 * 60 * 1000);
