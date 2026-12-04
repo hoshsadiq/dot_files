@@ -276,6 +276,15 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
+/** Warnings become one status line, so keep the first meaningful line only. */
+function firstLine(text: string): string {
+	const line = text
+		.split("\n")
+		.map((part) => part.trim())
+		.find((part) => part.length > 0);
+	return line ? (line.length > 160 ? `${line.slice(0, 157)}...` : line) : "no output";
+}
+
 function containerEnvironment(names: SandboxNames, settings: SandboxSettings): string[] {
 	const cpus = String(settings.cpus);
 	const env: Record<string, string> = {
