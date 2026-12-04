@@ -1,10 +1,11 @@
-import { isAbsolute, join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { CONFIG_DIR_NAME, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	addGlobalGrant,
 	buildPolicy,
 	type Candidate,
 	candidateFor,
+	canonicalise,
 	decide,
 	dirScope,
 	type Grants,
@@ -98,15 +99,16 @@ async function ask(
 ): Promise<{ block: true; reason: string } | undefined> {
 	if (!ctx.hasUI) return refuse(policy, candidate, `${title} ${widenHint(policy.config)}`);
 	const choice = await ctx.ui.select(title, OUTCOMES);
-	if (!choice || choice === "deny") {
-		return refuse(policy, candidate, `${candidate.tool} of ${candidate.path} was denied by the operator.`);
+	if (!choice || !OUTCOMES.includes(choice)) {
+		return refuse(policy, candidate, `${candidate.tool} of ${candidate.path} was not granted (${choice ?? "dismissed"}).`);
 	}
 	const refused = apply(choice, candidate, grants, policy);
 	return refused ? refuse(policy, candidate, `${refused}, so the call is still refused.`) : undefined;
 }
 
+/** The root is compared against resolved candidates, so it must be resolved too. */
 function projectRootOf(ctx: ExtensionContext): string {
-	return gitRoot(ctx.cwd) ?? ctx.cwd;
+	return canonicalise(gitRoot(ctx.cwd) ?? ctx.cwd);
 }
 
 /** Log the refusal, then stop the call. Every path that blocks goes through here. */
@@ -155,8 +157,7 @@ function loadPolicy(ctx: ExtensionContext): Loaded {
 		policy.globalGrants = global.paths;
 		const warnings = logGrantRefusals(config.logPath, config.globalPolicy, global.refused);
 		if (ctx.isProjectTrusted()) {
-			const root = gitRoot(ctx.cwd) ?? ctx.cwd;
-			const file = isAbsolute(config.projectPolicy) ? config.projectPolicy : join(root, config.projectPolicy);
+			const file = join(projectRootOf(ctx), CONFIG_DIR_NAME, config.projectPolicy);
 			const project = readGrants(policy, file);
 			policy.projectGrants = project.paths;
 			warnings.push(...logGrantRefusals(config.logPath, file, project.refused));

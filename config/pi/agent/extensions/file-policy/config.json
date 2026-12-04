@@ -17,6 +17,6 @@
 	],
 	"denyPatterns": ["id_*", "*.pem", "*.key"],
 	"globalPolicy": "~/.pi/agent/file-policy.json",
-	"projectPolicy": ".pi/file-policy.json",
+	"projectPolicy": "file-policy.json",
 	"logPath": "~/.pi/agent/file-policy.log"
 }

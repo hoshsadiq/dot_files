@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 export interface PolicyConfig {
 	denyPaths: string[];
@@ -26,7 +27,10 @@ const FILE_TOOLS: Record<string, { arg: string; required: boolean; searchRoot: b
 export interface Candidate {
 	tool: string;
 	arg: string;
+	/** The realpath, which is what the tool opens. */
 	path: string;
+	/** The same path before symlinks are resolved, because a symlink inside ~/.ssh leaves the directory. */
+	lexical: string;
 	searchRoot: boolean;
 }
 
@@ -69,6 +73,22 @@ export function expandHome(text: string): string {
 	return text;
 }
 
+const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/**
+ * pi's own tools normalise a path before opening it: unicode spaces become a
+ * plain space, a leading @ is stripped, ~ is expanded, and a file:// URL is
+ * converted. A policy that skips any of those judges a different path than the
+ * tool opens, so a path can be allowed here and still reach a secret.
+ */
+export function normaliseInput(text: string): string {
+	const spat = text.replace(UNICODE_SPACES, " ");
+	const bare = spat.startsWith("@") ? spat.slice(1) : spat;
+	const expanded = expandHome(bare);
+	if (/^file:\/\//.test(expanded)) return fileURLToPath(expanded);
+	return expanded;
+}
+
 /**
  * Resolve symlinks in the deepest ancestor that exists, then append the rest.
  * A write target that does not exist yet still resolves, and a link inside the
@@ -88,6 +108,11 @@ export function canonicalise(target: string): string {
 			head = parent;
 		}
 	}
+}
+
+/** The absolute path the tool will open, with no symlink resolved. */
+export function lexicalPath(raw: string, cwd: string): string {
+	return resolve(cwd, normaliseInput(raw));
 }
 
 export function isInside(parent: string, child: string): boolean {
@@ -141,25 +166,34 @@ export function buildPolicy(config: PolicyConfig): Policy {
 	};
 }
 
-/** The deny entry that covers this path, if any. A hard-coded deny outranks every grant. */
-export function denyEntryFor(policy: Policy, path: string): DenyEntry | undefined {
-	for (const entry of policy.deny) {
-		if (isInside(entry.path, path)) return entry;
-	}
-	const name = basename(path);
-	for (const pattern of policy.patterns) {
-		if (patternMatches(pattern, name)) return { label: pattern, path };
+/**
+ * The deny entry that covers any of these paths. Both the lexical and the
+ * resolved path are tested: ~/.ssh/config is a symlink on some machines, and
+ * following it out of the directory must not undo the deny entry.
+ */
+export function denyEntryFor(policy: Policy, ...paths: string[]): DenyEntry | undefined {
+	for (const path of paths) {
+		for (const entry of policy.deny) {
+			if (isInside(entry.path, path)) return entry;
+		}
+		const name = basename(path);
+		for (const pattern of policy.patterns) {
+			if (patternMatches(pattern, name)) return { label: pattern, path };
+		}
 	}
 	return undefined;
 }
 
 /**
- * The deny entry that sits inside this path. A grant of ~ or a search root over
- * it would reach ~/.ssh without naming it, which is the same act as reading it.
+ * The deny entry that sits inside any of these paths. A grant of ~ or a search
+ * root over it would reach ~/.ssh without naming it, which is the same act as
+ * reading it.
  */
-export function denyInside(policy: Policy, path: string): DenyEntry | undefined {
-	for (const entry of policy.deny) {
-		if (isInside(path, entry.path)) return entry;
+export function denyInside(policy: Policy, ...paths: string[]): DenyEntry | undefined {
+	for (const path of paths) {
+		for (const entry of policy.deny) {
+			if (isInside(path, entry.path)) return entry;
+		}
 	}
 	return undefined;
 }
@@ -187,29 +221,41 @@ function grantRefusal(policy: Policy, label: string, expanded: string, path: str
 export function readGrants(policy: Policy, file: string): GrantFile {
 	const result: GrantFile = { paths: [], refused: [] };
 	if (!existsSync(file)) return result;
-	let raw: { allow?: unknown };
-	try {
-		raw = JSON.parse(readFileSync(file, "utf8")) as { allow?: unknown };
-	} catch (error) {
-		result.refused.push(`${file} is not valid JSON (${error instanceof Error ? error.message : String(error)})`);
-		return result;
-	}
-	const allow = Array.isArray(raw.allow) ? raw.allow : [];
-	for (const entry of allow) {
-		if (typeof entry !== "string" || entry.length === 0) {
-			result.refused.push(`${file} holds a non-string allow entry`);
-			continue;
-		}
-		const expanded = expandHome(entry);
-		const path = canonicalise(expanded);
-		const refusal = grantRefusal(policy, entry, expanded, path);
-		if (refusal) {
-			result.refused.push(refusal);
-			continue;
-		}
-		result.paths.push(path);
+	const raw = parsePolicyFile(file, result);
+	if (!raw) return result;
+	for (const entry of Array.isArray(raw.allow) ? raw.allow : []) {
+		addGrant(policy, file, entry, result);
 	}
 	return result;
+}
+
+function parsePolicyFile(file: string, result: GrantFile): { allow?: unknown } | undefined {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			result.refused.push(`${file} does not hold a JSON object`);
+			return undefined;
+		}
+		return parsed as { allow?: unknown };
+	} catch (error) {
+		result.refused.push(`${file} is not valid JSON (${error instanceof Error ? error.message : String(error)})`);
+		return undefined;
+	}
+}
+
+function addGrant(policy: Policy, file: string, entry: unknown, result: GrantFile): void {
+	if (typeof entry !== "string" || entry.length === 0) {
+		result.refused.push(`${file} holds a non-string allow entry`);
+		return;
+	}
+	const expanded = expandHome(entry);
+	const path = canonicalise(expanded);
+	const refusal = grantRefusal(policy, entry, expanded, path);
+	if (refusal) {
+		result.refused.push(refusal);
+		return;
+	}
+	result.paths.push(path);
 }
 
 export function candidateFor(tool: string, input: Record<string, unknown>, cwd: string): Candidate | undefined {
@@ -218,7 +264,8 @@ export function candidateFor(tool: string, input: Record<string, unknown>, cwd: 
 	const value = input[spec.arg];
 	const raw = typeof value === "string" && value.length > 0 ? value : spec.required ? undefined : cwd;
 	if (raw === undefined) return undefined;
-	return { tool, arg: spec.arg, path: canonicalise(resolve(cwd, expandHome(raw))), searchRoot: spec.searchRoot };
+	const lexical = lexicalPath(raw, cwd);
+	return { tool, arg: spec.arg, path: canonicalise(lexical), lexical, searchRoot: spec.searchRoot };
 }
 
 function subject(candidate: Candidate): string {
@@ -228,7 +275,7 @@ function subject(candidate: Candidate): string {
 }
 
 export function decide(policy: Policy, candidate: Candidate, projectRoot: string, grants: Grants): Verdict {
-	const denied = denyEntryFor(policy, candidate.path);
+	const denied = denyEntryFor(policy, candidate.path, candidate.lexical);
 	if (denied) {
 		return {
 			kind: "deny",
@@ -238,7 +285,7 @@ export function decide(policy: Policy, candidate: Candidate, projectRoot: string
 	// A recursive tool on an ancestor of a secret reads the secret. Refusing the
 	// root keeps grep and find out of the deny list without a directory walk.
 	if (candidate.searchRoot) {
-		const inside = denyInside(policy, candidate.path);
+		const inside = denyInside(policy, candidate.path, candidate.lexical);
 		if (inside) {
 			return {
 				kind: "deny",
@@ -313,7 +360,7 @@ export function addGlobalGrant(file: string, directory: string): void {
 export function logRefusal(logPath: string, refusal: { tool: string; path: string; reason: string }): void {
 	try {
 		mkdirSync(dirname(logPath), { recursive: true });
-		appendFileSync(logPath, `${JSON.stringify({ time: new Date().toISOString(), ...refusal })}\n`);
+		appendFileSync(logPath, `${JSON.stringify({ time: new Date().toISOString(), ...refusal })}\n`, { mode: 0o600 });
 	} catch {
 		// A log that cannot be written must not turn a refusal into a crash.
 	}

@@ -19,7 +19,10 @@ in the transcript.
 ## The project root
 
 The project root is the git top level of the session cwd, falling back to the
-cwd when there is none. A path equal to it or below it needs no decision.
+cwd when there is none. A path equal to it or below it needs no decision. The
+root is resolved before comparison, because on macOS a cwd of `/var/...` and a
+resolved path of `/private/var/...` would otherwise never match, and every file
+in the project would prompt.
 
 ## What is always refused
 
@@ -34,7 +37,9 @@ its basename matches a pattern.
 - `~/.cargo/credentials.toml`, `~/.terraform.d`
 
 `~/.pi/agent` is denied, so the agent cannot use its own file tools to read or
-edit the policy files. Use bash for those, or edit them from another editor.
+edit the policy files, or to read session transcripts. In a sandboxed session
+bash cannot reach that directory either, because the sandbox mounts only the git
+and mise configs. Read those files outside pi, in a normal shell.
 
 A search root that holds a denied path is refused too, even when the operator
 granted the directory. `grep` with the search root set to `~` reads every file
@@ -42,7 +47,8 @@ below it, `~/.ssh` included, so a root over a secret counts as reading the
 secret. The refusal names the entry it would reach.
 
 The basename patterns match anywhere, including inside the project. A repo file
-called `server.key` is refused like any other key.
+called `server.key` is refused to `read`, `write` and `edit`. A recursive tool
+over its directory is not caught, for the reason in Known limits.
 
 ## Resolution before the decision
 
@@ -54,8 +60,15 @@ against the resolved target for the same reason.
 ancestor is resolved and the remaining segments are appended, so a new file
 below a symlinked directory resolves through that link.
 
-A leading `~` is expanded before the path is resolved. Without that, `~/.zshrc`
-resolves to `<cwd>/~/.zshrc`, which is a different file and a confusing refusal.
+pi's own tools normalise the string before opening it: unicode spaces become a
+plain space, a leading `@` is stripped, `~` is expanded, and a `file://` URL
+becomes a path. The policy applies those same four rules first. Judging a
+different string than the tool opens is how a path passes as in-project while
+the tool reads a secret.
+
+The deny list is then tested against the path as written and against the
+resolved path. On this machine `~/.ssh/config` is a symlink into the dotfiles
+repo, so the resolved path alone would leave that file readable.
 
 Only `read`, `write`, `edit`, `grep`, `find` and `ls` are inspected. All six take
 the path under `path`. For `grep` and `find` it is a search root, and the refusal
@@ -76,8 +89,10 @@ to disk, and the last one denies:
 | always allow this directory | `~/.pi/agent/file-policy.json` |
 | deny | nothing, and the refusal is logged |
 
-That global file and the repo's `.pi/file-policy.json` share one shape:
+That global file and the repo's policy file share one shape:
 `{"allow": ["/a/dir", "~/b/dir"]}`. Entries must be absolute or start with `~`.
+The repo file sits beside the project's other pi config, in the directory pi
+names in `CONFIG_DIR_NAME`, which is `.pi` unless a build renames it.
 
 A repo policy file loads only when pi trusts the project. Every entry is
 resolved and checked against the deny list at load. An entry naming a denied path
@@ -105,8 +120,12 @@ A denied path never prompts, in either mode. There is nothing to decide.
 
 Every refusal appends one JSON line to `~/.pi/agent/file-policy.log`: the time,
 the tool, the resolved path, and the reason. A refused policy-file entry is
-logged the same way with `"tool": "policy"`. A log that cannot be written is
-ignored, because a missing log must not become a different failure.
+logged the same way with `"tool": "policy"`. The file is created readable by its
+owner only. A log that cannot be written is ignored, because a missing log must
+not become a different failure.
+
+A refusal caused by a config that cannot load is reported to the session instead
+of logged, because the log path is part of that same config.
 
 ## Fail closed
 
@@ -128,8 +147,11 @@ operator sees it before the first refusal.
 - Deny patterns are basename rules, so containment is checked against denied
   paths only. A recursive tool over a directory that holds a `*.key` file is not
   refused, because catching that means walking the tree on every search.
+- `bash` and `powershell` are not covered here. bash has its own sandbox
+  extension, and powershell only exists on Windows, where this policy is untested.
 
 ## Activation
 
 `install/pi-setup.sh` symlinks the extension into `~/.pi/agent/extensions/`.
-Run `mise run agents-setup` to apply it, then start a new session.
+Run `bash install/pi-setup.sh`, then start a new session. No mise task wraps that
+script on this branch: `mise tasks` lists only the three sandbox tasks.
