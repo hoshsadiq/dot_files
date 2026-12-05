@@ -1,0 +1,303 @@
+name: onecli
+
+# The OneCLI self-host stack: dashboard (web), API (api) and MITM gateway.
+# `pnpm run setup` (from a checkout) and `scripts/install.sh` (curl | sh) both
+# provision everything, required secrets included, into the `.env` beside the
+# compose file. For a fully manual `docker compose up`, first put
+# SECRET_ENCRYPTION_KEY, GATEWAY_INTERNAL_SECRET, CREDENTIAL_PEPPER_SECRET and
+# BETTER_AUTH_SECRET in a `.env` beside this file (generate each with:
+# head -c 32 /dev/urandom | base64).
+
+services:
+  postgres:
+    # NOTE: docker-compose.dev.yml carries a copy of this service for
+    # `pnpm db:up`. Any edit here must be mirrored there, except `ports`:
+    # only dev publishes the database, on 127.0.0.1.
+    #
+    # No host port here. The api, gateway and migrations reach it on the
+    # compose network, and a published port on the docker0 bridge would be
+    # open to every container on the host, agents included.
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-onecli}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-onecli}
+      POSTGRES_DB: ${POSTGRES_DB:-onecli}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-onecli}"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 10
+    networks:
+      - onecli
+
+  # One-shot: applies database migrations, then exits. The api waits for it to
+  # complete successfully, and web + gateway wait on the api's health check, so
+  # a ready api still means a ready schema. Requires Docker Compose >= 2.19
+  # (one-shot dependencies under `up --wait`). The image shares ONECLI_VERSION
+  # with every service: migrations and the code reading the schema always move
+  # together.
+  migrations:
+    image: ghcr.io/onecli/onecli-migrations:${ONECLI_VERSION:-latest}
+    container_name: onecli-migrations
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onecli}:${POSTGRES_PASSWORD:-onecli}@postgres:5432/${POSTGRES_DB:-onecli}
+    env_file:
+      # Same rule as the api service: only the install's own .env.
+      - path: .env
+        required: false
+    networks:
+      - onecli
+
+  # The api serves once the migrations one-shot has completed, and web +
+  # gateway wait on its health check — a ready api means a ready schema.
+  api:
+    image: ghcr.io/onecli/onecli-api:${ONECLI_VERSION:-latest}
+    container_name: onecli-api
+    restart: unless-stopped
+    # Local addition: upstream relies on HEALTHCHECK from the Dockerfile, and
+    # podman ignores that instruction, so web and gateway wait forever on
+    # `condition: service_healthy`. Same probe, declared here instead.
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:10256/v1/health >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      start_period: 30s
+      retries: 20
+    # Hardening (all OneCLI services): the processes run as non-root users
+    # baked into the images and need no Linux capabilities; never let them
+    # gain privileges either.
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+    ports:
+      - "${ONECLI_BIND_HOST:-127.0.0.1}:${ONECLI_API_PORT:-10256}:10256"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onecli}:${POSTGRES_PASSWORD:-onecli}@postgres:5432/${POSTGRES_DB:-onecli}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?put BETTER_AUTH_SECRET in the .env beside this file (openssl rand -base64 32), or install via https://onecli.sh/install}
+      # Encrypts stored secrets at rest — losing it orphans them, so it is
+      # required rather than generated per start. install.sh creates and
+      # persists it in the `.env` beside this file.
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?put SECRET_ENCRYPTION_KEY in the .env beside this file (head -c 32 /dev/urandom | base64), or install via https://onecli.sh/install}
+      # The format new stored values are written in: v2 (the default) or v1.
+      # Every service that writes them gets the same value (see .env.example).
+      SECRET_ENCRYPTION_FORMAT: ${SECRET_ENCRYPTION_FORMAT:-}
+      # Earlier values of SECRET_ENCRYPTION_KEY, comma-separated, set only while
+      # rotating it (see .env.example). The same on every service.
+      SECRET_ENCRYPTION_KEYS_OLD: ${SECRET_ENCRYPTION_KEYS_OLD:-}
+      # Authenticates gateway↔api internal calls (e.g. vault reads).
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?put GATEWAY_INTERNAL_SECRET in the .env beside this file (head -c 32 /dev/urandom | base64), or install via https://onecli.sh/install}
+      # Hashes stored keys, so losing it signs out every key. Rotate by
+      # moving the value to CREDENTIAL_PEPPER_SECRET_OLD and setting a new one.
+      # The gateway gets the same two values: it checks the same hashes.
+      CREDENTIAL_PEPPER_SECRET: ${CREDENTIAL_PEPPER_SECRET:?put CREDENTIAL_PEPPER_SECRET in the .env beside this file (head -c 32 /dev/urandom | base64), or install via https://onecli.sh/install}
+      CREDENTIAL_PEPPER_SECRET_OLD: ${CREDENTIAL_PEPPER_SECRET_OLD:-}
+      # THE canonical public URL — the address people open OneCLI at. Every
+      # other origin derives from it (http means ports mode: api/gateway on
+      # the same host's ports; https means proxy mode: one origin, a reverse
+      # proxy routes /v1, /v2, /auth, the api's /auth.md and
+      # /.well-known/oauth-protected-resource, and /gw, with the dashboard's
+      # own /auth pages carved out; configs in docs/self-hosting.md). install.sh
+      # and the setup wizard write it into the `.env` beside this file; unset
+      # means localhost.
+      ONECLI_EXTERNAL_URL: ${ONECLI_EXTERNAL_URL:-}
+      # Legacy alias and per-origin overrides (split-host installs). Kept
+      # working forever; pass-throughs only — the services derive their own
+      # defaults, compose no longer seeds URLs from the bind address.
+      APP_URL: ${APP_URL:-}
+      API_URL: ${API_URL:-}
+      GATEWAY_API_URL: ${GATEWAY_API_URL:-}
+      # Extra browser origins the auth layer should trust (comma-separated),
+      # for installs reachable at more than one address (IP + DNS name).
+      ONECLI_TRUSTED_ORIGINS: ${ONECLI_TRUSTED_ORIGINS:-}
+      # Reverse proxies whose X-Forwarded-For the api believes (addresses or
+      # CIDRs). Unset: a proxy on this host, while the port above is bound
+      # to loopback. `none`: no proxy. A list replaces the default.
+      ONECLI_TRUSTED_PROXIES: ${ONECLI_TRUSTED_PROXIES:-}
+      # Publish-plane facts: the ports-mode port numbers the in-container
+      # derivation needs, and the bind address, which only says whether the
+      # api port is published on loopback (the default for trusted proxies,
+      # lib/client-address.ts). Neither ever makes a URL.
+      ONECLI_BIND_HOST: ${ONECLI_BIND_HOST:-}
+      ONECLI_APP_PORT: ${ONECLI_APP_PORT:-10254}
+      ONECLI_API_PORT: ${ONECLI_API_PORT:-10256}
+      ONECLI_GATEWAY_PORT: ${ONECLI_GATEWAY_PORT:-10255}
+      # Session-cookie scope for split-host installs (dashboard and API on
+      # sibling subdomains). Auto-derived from the app/api origins when they
+      # share a parent domain; set to pin a scope, or `none` to force host-only.
+      BETTER_AUTH_COOKIE_DOMAIN: ${BETTER_AUTH_COOKIE_DOMAIN:-}
+      # In-network address of the gateway for server-side cache flushes (the
+      # public origin isn't routable from inside this container).
+      GATEWAY_INTERNAL_URL: http://gateway:10255
+      # The proxy address handed to agents: a container on the default
+      # bridge and the host itself must both reach it, so it is the address
+      # the gateway port publishes on, never the compose-network name.
+      # `pnpm run setup` and install.sh write it into .env on Linux (the
+      # docker0 address). The old GATEWAY_BASE_URL name keeps working as a
+      # permanent read-alias (nested default).
+      ONECLI_AGENT_PROXY_ADDRESS: ${ONECLI_AGENT_PROXY_ADDRESS:-${GATEWAY_BASE_URL:-${ONECLI_BIND_HOST:-127.0.0.1}:${ONECLI_GATEWAY_PORT:-10255}}}
+      # How agents are told to reach it: http by default. Set https when the
+      # gateway holds its TLS pair (GATEWAY_TLS_CERT_FILE/KEY_FILE): it then
+      # refuses an agent credential in plain. A TLS address is needed only
+      # when TLS is served somewhere else than the address above.
+      ONECLI_AGENT_PROXY_SCHEME: ${ONECLI_AGENT_PROXY_SCHEME:-http}
+      ONECLI_AGENT_PROXY_TLS_ADDRESS: ${ONECLI_AGENT_PROXY_TLS_ADDRESS:-}
+    volumes:
+      # Read-only view of the gateway's data dir: the api serves the gateway's
+      # CA certificate (written to /app/data/gateway/ca.pem) to install flows.
+      - app-data:/app/data:ro
+    env_file:
+      # ONLY the install's own config (`pnpm run setup` writes it beside this
+      # file in a checkout; install.sh puts it at $HOME/.onecli/.env — also the
+      # file Compose reads for the interpolation above). A checkout's repo-root
+      # .env is the DEV file for host processes and must never reach these
+      # containers: a developer's SHARED_STORE_URL or other host-only settings
+      # would break or silently change a self-host stack.
+      - path: .env
+        required: false
+    networks:
+      - onecli
+
+  web:
+    image: ghcr.io/onecli/onecli-web:${ONECLI_VERSION:-latest}
+    container_name: onecli-web
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${ONECLI_BIND_HOST:-127.0.0.1}:${ONECLI_APP_PORT:-10254}:10254"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onecli}:${POSTGRES_PASSWORD:-onecli}@postgres:5432/${POSTGRES_DB:-onecli}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?put BETTER_AUTH_SECRET in the .env beside this file (openssl rand -base64 32), or install via https://onecli.sh/install}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?put SECRET_ENCRYPTION_KEY in the .env beside this file (head -c 32 /dev/urandom | base64), or install via https://onecli.sh/install}
+      # The format new stored values are written in: v2 (the default) or v1.
+      # Every service that writes them gets the same value (see .env.example).
+      SECRET_ENCRYPTION_FORMAT: ${SECRET_ENCRYPTION_FORMAT:-}
+      # Earlier values of SECRET_ENCRYPTION_KEY, comma-separated, set only while
+      # rotating it (see .env.example). The same on every service.
+      SECRET_ENCRYPTION_KEYS_OLD: ${SECRET_ENCRYPTION_KEYS_OLD:-}
+      # Same resolver inputs as the api service: the dashboard derives the
+      # api/gateway origins and hands them to the browser at runtime
+      # (prebuilt images cannot bake a deployment's URL).
+      ONECLI_EXTERNAL_URL: ${ONECLI_EXTERNAL_URL:-}
+      APP_URL: ${APP_URL:-}
+      API_URL: ${API_URL:-}
+      GATEWAY_API_URL: ${GATEWAY_API_URL:-}
+      ONECLI_TRUSTED_ORIGINS: ${ONECLI_TRUSTED_ORIGINS:-}
+      ONECLI_APP_PORT: ${ONECLI_APP_PORT:-10254}
+      ONECLI_API_PORT: ${ONECLI_API_PORT:-10256}
+      ONECLI_GATEWAY_PORT: ${ONECLI_GATEWAY_PORT:-10255}
+      # Same value as the api service's: the web server builds the identical
+      # auth factory for its server-rendered session reads.
+      BETTER_AUTH_COOKIE_DOMAIN: ${BETTER_AUTH_COOKIE_DOMAIN:-}
+      # In-network address of the gateway for server-side cache flushes.
+      GATEWAY_INTERNAL_URL: http://gateway:10255
+      # In-network address of the api: the dashboard forwards form submits
+      # that land on its own /auth/<page> paths (POST /auth/reset-password)
+      # to the api server-side, so the proxy in front needs no method rule.
+      API_INTERNAL_URL: http://api:10256
+    env_file:
+      # Only the install's own .env — same rule as the api service (a
+      # checkout's repo-root dev .env never reaches the containers).
+      - path: .env
+        required: false
+    networks:
+      - onecli
+
+  gateway:
+    image: ghcr.io/onecli/onecli-gateway:${ONECLI_VERSION:-latest}
+    container_name: onecli-gateway
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${ONECLI_BIND_HOST:-127.0.0.1}:${ONECLI_GATEWAY_PORT:-10255}:10255"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-onecli}:${POSTGRES_PASSWORD:-onecli}@postgres:5432/${POSTGRES_DB:-onecli}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?put BETTER_AUTH_SECRET in the .env beside this file (openssl rand -base64 32), or install via https://onecli.sh/install}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY:?put SECRET_ENCRYPTION_KEY in the .env beside this file (head -c 32 /dev/urandom | base64), or install via https://onecli.sh/install}
+      # The format new stored values are written in: v2 (the default) or v1.
+      # Every service that writes them gets the same value (see .env.example).
+      SECRET_ENCRYPTION_FORMAT: ${SECRET_ENCRYPTION_FORMAT:-}
+      # Earlier values of SECRET_ENCRYPTION_KEY, comma-separated, set only while
+      # rotating it (see .env.example). The same on every service.
+      SECRET_ENCRYPTION_KEYS_OLD: ${SECRET_ENCRYPTION_KEYS_OLD:-}
+      GATEWAY_INTERNAL_SECRET: ${GATEWAY_INTERNAL_SECRET:?put GATEWAY_INTERNAL_SECRET in the .env beside this file (head -c 32 /dev/urandom | base64), or install via https://onecli.sh/install}
+      # The same two values as the api: the gateway checks an agent's
+      # credential, and an old key moved to hashed storage, against the
+      # hashes the api stored. Without it the gateway still starts and
+      # refuses every one of them.
+      CREDENTIAL_PEPPER_SECRET: ${CREDENTIAL_PEPPER_SECRET:?put CREDENTIAL_PEPPER_SECRET in the .env beside this file (head -c 32 /dev/urandom | base64), or install via https://onecli.sh/install}
+      CREDENTIAL_PEPPER_SECRET_OLD: ${CREDENTIAL_PEPPER_SECRET_OLD:-}
+      # The public URL users reach OneCLI on. The gateway needs it to build the
+      # links it puts in agent-facing responses — it answers proxy calls, so it
+      # has no browser request to derive an address from. Its Rust chain head
+      # mirrors the resolver: ONECLI_EXTERNAL_URL, then the APP_URL alias.
+      ONECLI_EXTERNAL_URL: ${ONECLI_EXTERNAL_URL:-}
+      APP_URL: ${APP_URL:-}
+      # Where the gateway reaches the api service (internal vault calls — never
+      # the public API_URL, which can name a real external host).
+      INTERNAL_API_URL: http://api:10256
+      # The gateway refuses to proxy agents to private, loopback and
+      # link-local addresses (its own api/web/postgres neighbours included).
+      # To let agents reach internal services, list them — comma-separated
+      # CIDRs, IPs, hostnames or *.suffix — e.g. 10.20.0.0/16,jira.corp.
+      # Cloud-metadata addresses open only by exact IP.
+      GATEWAY_ALLOW_PRIVATE_DESTINATIONS: ${GATEWAY_ALLOW_PRIVATE_DESTINATIONS:-}
+      # TLS on the agent port: a certificate agents trust (Let's Encrypt or
+      # your own CA) for the name they reach the gateway by. Paths inside the
+      # container: mount the files in with a compose override (see
+      # .env.example). Set both or neither. The files are read again every
+      # 5 seconds, so a renewal needs no restart. With them set, an agent
+      # credential is taken over https:// only. With neither, keep port
+      # 10255 on a private network: agents send their credential in clear.
+      GATEWAY_TLS_CERT_FILE: ${GATEWAY_TLS_CERT_FILE:-}
+      GATEWAY_TLS_KEY_FILE: ${GATEWAY_TLS_KEY_FILE:-}
+      # A second port for a reverse proxy that ends TLS and sets
+      # X-Forwarded-For and X-Forwarded-Proto; they are trusted there only.
+      # Point your reverse proxy here, never expose it.
+      # GATEWAY_FORWARDED_PORT: "10257"
+    volumes:
+      - app-data:/app/data
+    env_file:
+      # Only the install's own .env — same rule as the api service (a
+      # checkout's repo-root dev .env never reaches the containers).
+      - path: .env
+        required: false
+    networks:
+      - onecli
+
+volumes:
+  pgdata:
+  app-data:
+
+networks:
+  onecli:
+    driver: bridge
