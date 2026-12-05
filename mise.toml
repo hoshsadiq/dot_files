@@ -83,19 +83,24 @@ dir="$(dirname "$ca")"
 pidfile="$dir/proxy.pid"
 fingerprint="$dir/ca.sha"
 rendered="$dir/proxy.yaml"
-ca_sum="$(cat "$ca" "$placeholderFile" | shasum -a 256 | cut -d' ' -f1)"
+policy=config/iron-proxy/proxy.yaml
+# Everything the running process baked in at start: the port it binds, the CA it
+# mints from, the placeholder it honours, the rules it enforces. Any of them
+# changing means the live process and this config disagree.
+ca_sum="$(
+	{
+		printf '%s\n' "$url"
+		cat "$ca" "$placeholderFile" "$policy"
+	} | shasum -a 256 | cut -d' ' -f1
+)"
 is_proxy() { ps -p "$1" -o command= 2>/dev/null | grep -q 'iron-proxy'; }
 if [ -f "$pidfile" ] && is_proxy "$(cat "$pidfile")"; then
-	# A CA that was regenerated under a running proxy leaves it minting from the
-	# old key, and every sandbox that mounts the new certificate fails TLS.
 	if [ -f "$fingerprint" ] && [ "$(cat "$fingerprint")" = "$ca_sum" ]; then
 		printf 'already running: pid %s, port %s\n' "$(cat "$pidfile")" "$port"
 		exit 0
 	fi
-	echo 'the CA or placeholder changed since this proxy started, restarting it' >&2
-	kill -TERM "$(cat "$pidfile")" 2>/dev/null || true
-	sleep 1
-	rm -f "$pidfile"
+	echo 'the port, policy, CA or placeholder changed since this proxy started, restarting it' >&2
+	mise run proxy:stop >/dev/null 2>&1 || true
 fi
 rm -f "$pidfile"
 # iron-proxy reads the placeholder from its config and has no environment
