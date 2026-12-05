@@ -1,21 +1,47 @@
 #!/usr/bin/env bash
 #MISE description="Stop the host proxy, which leaves every sandbox without https"
-set -euo pipefail
-ca="$(jq -r '.proxy.caCert' config/pi/agent/extensions/sandbox/config.json)"
-dir="$(dirname "${ca/#~/$HOME}")"
-pidfile="$dir/proxy.pid"
-[ -f "$pidfile" ] || { printf 'not running\n'; exit 0; }
-pid="$(cat "$pidfile")"
-if [ "$(ps -p "$pid" -o comm= 2>/dev/null)" != "iron-proxy" ]; then
-	printf 'pid %s is not the proxy; removing the stale pidfile\n' "$pid" >&2
+
+set -Eeuo pipefail
+
+CONFIG="${MISE_PROJECT_ROOT:-$PWD}/config/pi/agent/extensions/sandbox/config.json"
+STOP_TIMEOUT=3
+
+pidfile_path() {
+	local ca
+	ca="$(jq -r '.proxy.caCert' "$CONFIG")"
+	printf '%s/proxy.pid' "$(dirname "${ca/#~/$HOME}")"
+}
+
+is_proxy() { [ "$(ps -p "$1" -o comm= 2>/dev/null)" = "iron-proxy" ]; }
+
+terminate() {
+	local pid="$1" deadline
+	kill -TERM "$pid"
+	deadline=$((SECONDS + STOP_TIMEOUT))
+	while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+		sleep 0.1
+	done
+	if kill -0 "$pid" 2>/dev/null; then
+		kill -KILL "$pid"
+	fi
+}
+
+main() {
+	local pidfile pid
+	pidfile="$(pidfile_path)"
+	if [ ! -f "$pidfile" ]; then
+		printf 'not running\n'
+		return 0
+	fi
+	pid="$(cat "$pidfile")"
+	if ! is_proxy "$pid"; then
+		printf 'pid %s is not the proxy; removing the stale pidfile\n' "$pid" >&2
+		rm -f "$pidfile"
+		return 0
+	fi
+	terminate "$pid"
 	rm -f "$pidfile"
-	exit 0
-fi
-kill -TERM "$pid"
-deadline=$((SECONDS + 3))
-while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
-	sleep 0.1
-done
-kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" && sleep 0.1
-rm -f "$pidfile"
-printf 'stopped: pid %s\n' "$pid"
+	printf 'stopped: pid %s\n' "$pid"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi
