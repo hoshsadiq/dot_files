@@ -2,11 +2,6 @@
 "npm:@ikigai-digital/lightspeed" = "latest"
 sops = "latest"
 age = "latest"
-# The credential proxy itself. One instance on the host, shared by every
-# sandbox. Pinned: this binary holds the token, so it moves when someone decides
-# it moves. gh and jq come from the global manifest, which spends a postinstall
-# on each, so declaring them again here would install a second copy with the
-# wrong one winning. In a sandbox, gh comes from the image.
 "github:paradigmxyz/iron-proxy" = "0.61.0"
 # Backend providers. mise installs these only when a config declares them, and
 # without them the pipx: and go: entries below fail to resolve inside the

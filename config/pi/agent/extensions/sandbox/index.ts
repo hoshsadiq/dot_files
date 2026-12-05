@@ -59,8 +59,7 @@ export default function (pi: ExtensionAPI) {
 			const resolved = loadSandboxSettings(workspace, { projectTrusted: ctx.isProjectTrusted() });
 			const names = sandboxNames(workspace, resolved);
 			const proxy = resolveProxy(resolved);
-			let proxyEnv: Record<string, string> = {};
-			operations = createSandboxBashOperations(names, () => proxyEnv);
+			operations = createSandboxBashOperations(names);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("muted", `Sandbox: starting ${names.container}`));
 			// The credential path is part of preparation, so a command that starts
 			// before it is settled waits rather than running unauthenticated.
@@ -84,7 +83,6 @@ export default function (pi: ExtensionAPI) {
 					);
 					return;
 				}
-				proxyEnv = proxy.env;
 			})();
 			await preparation;
 		} catch (error) {

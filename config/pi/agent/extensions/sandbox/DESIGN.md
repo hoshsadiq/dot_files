@@ -160,29 +160,24 @@ the master base of this branch. That is why the wiring is not in this change.
 
 ## Credentials
 
-A sandbox holds no credential. It holds one placeholder string, the proxy CA, and
-just enough settings to point `git` and `gh` at a proxy on the host. That proxy
-reads the real GitHub token and swaps it in at egress.
+A sandbox holds no credential and no placeholder. Every https request it makes
+goes to one proxy on the host, and that proxy adds the GitHub token itself for the
+two hosts that need it.
 
-### One proxy for every sandbox
+### One proxy, in front of everything
 
 `mise run proxy:start` starts a single iron-proxy on the host, and nothing stops
-it but the operator or a reboot. It is not tied to a session, so a second repo
-and a second container join the same process with no registration anywhere.
+it but the operator or a reboot. It is not tied to a session, so a second repo and
+a second container join the same process with no registration anywhere.
 
 The listener binds `127.0.0.1:8899` and nothing else. A container still reaches
 it, because the podman VM forwards `host.containers.internal` to the host's
-loopback. The host's LAN address refuses the connection, which matters more than
-it used to: this process holds the real token and honours one shared placeholder.
-
-Every https request from a sandbox goes through it. There is no allowlist, and
-that is deliberate: the proxy intercepts, and the transform decides whether a
-credential is swapped in. A host with no rule sees the placeholder unchanged.
+loopback. The host's LAN address refuses the connection, which matters because
+this process holds the real token.
 
 ### What the sandbox gets
 
-The proxy is container environment, set once at `podman create`, so every https
-client in the sandbox uses it without being told twice:
+The proxy is container environment, set once at `podman create`:
 
 | Variable | Value |
 | --- | --- |
@@ -191,22 +186,14 @@ client in the sandbox uses it without being told twice:
 | `NODE_EXTRA_CA_CERTS` | the same CA, because node ignores `SSL_CERT_FILE` |
 | `REQUESTS_CA_BUNDLE` | the same CA, because pip trusts certifi |
 | `GIT_SSL_CAINFO` | the same CA, for git |
+| `GH_TOKEN` | `injected-by-proxy`, a flag rather than a secret |
 
-`GH_TOKEN` rides on each `podman exec` instead, because it is the credential
-rather than a client setting.
+`gh` refuses to run without a token in its environment, and the proxy overwrites
+whatever it sends, so that value never leaves the machine. git needs nothing at
+all: the token is added before the first request, so git is never challenged and
+no credential helper runs.
 
-`/home/dev/.config/git/config` is mounted read-only from the session scratch
-directory and carries the half of this that is git's own business:
-
-```
-[credential]                       helper =          # reset whatever the host gitconfig set
-[credential "https://github.com"]   helper = !gh auth git-credential
-```
-
-git reads that file after `~/.gitconfig`, because it is the XDG global config.
-
-Three consequences follow from intercepting everything, and they are the price of
-this shape:
+Three consequences follow from intercepting everything:
 
 - The proxy sees plaintext headers for every host the sandbox talks to, not only
   GitHub.
@@ -214,68 +201,50 @@ this shape:
 - A client that honours none of those variables fails closed rather than
   connecting directly, which is the right direction but looks like an outage.
 
-The environment is set at creation, so a CA or placeholder regenerated later
-needs the container recreated. Nothing is emitted unless the CA resolves to a
-mountable file, and a running container that predates the mount is left without
-the credential path and told why.
+The environment is set at creation, so a regenerated CA needs the container
+recreated. Nothing is emitted unless the CA resolves to a mountable file, and a
+running container that predates the mount is left without the proxy and told why.
 
-`gh` ships in the image, so git finds its credential helper in a scratch checkout
-that declares no tools.
+### Injection, not substitution
+
+There is no placeholder to swap, because the proxy decides what to add:
+
+```yaml
+- source: {type: env, var: IRON_GITHUB_TOKEN}
+  inject:
+    header: "Authorization"
+    formatter: 'Basic {{ base64 "x-access-token:" .Value }}'
+  rules:
+    - host: "github.com"
+      require_tls: true
+```
+
+Two entries, because GitHub's two surfaces disagree. `git-upload-pack` and
+`receive-pack` answer only to Basic, and `api.github.com` answers only to Bearer.
+Neither scheme works on the other.
+
+`require_tls` keeps the token out of any plain HTTP request. A host with no rule
+gets no header at all, so a sandbox request to anywhere else arrives anonymous.
 
 ### What a sandbox can do to the operator's GitHub account
 
-This is the part to read before trusting the setup. A sandbox holds the
-operator's full GitHub authority for `github.com` and `api.github.com`. Not read
-access to a repository, not a subset of it: whatever `gh auth token` returns.
-That includes write access to organisation repositories, repository settings and
-deploy keys. Any sandbox on this machine can use it without registering
-anything, because one proxy serves them all and the placeholder is the whole of
-the credential.
+This is the part to read before trusting the setup. A sandbox can do anything the
+operator's token can do on `github.com` and `api.github.com`: read and write
+repositories, change settings, add deploy keys. It cannot do it without the proxy,
+and the proxy does it for any command in any sandbox on this machine, which is the
+point of the design and also the extent of it.
 
-Three things bound that, and none of them is a scope.
+Two things bound that, and neither is a scope.
 
-- The placeholder works only against the proxy on this machine. Published or
-  copied anywhere else, it reaches nothing, because no other proxy knows it.
-- Rotating it revokes a leaked copy in one step. Delete the placeholder file and
-  run `mise run proxy:start`, which generates a new one and restarts. Running
-  sessions keep the dead value until pi restarts, so new sessions get the new
-  path and old ones lose it.
-- The committed files hold no placeholder. `mise run proxy:ca` generates it on
-  this machine, and the policy in the repository carries `__PLACEHOLDER__` where
-  it goes. Evidence and scratch under `.omo/` is written on this machine, and it
-  redacts the value.
+- The token never leaves the proxy process. Nothing in a sandbox holds a secret,
+  so nothing in a sandbox can be lifted to use somewhere else.
+- `mise run proxy:stop` ends every sandbox's GitHub access at once, and
+  `gh auth login` on the host rotates the token under it.
 
 A fine-grained token, scoped to the repositories agents actually need, would
 replace this with a deliberately small authority. That is the follow-up. Until
 then the statement above is the accurate one, and no part of this design narrows
 it.
-
-### The placeholder is shared
-
-One placeholder for the service, not one per container, generated once per
-machine. Only `github.com` and `api.github.com` swap it for a token, so every
-other host sees the placeholder exactly as sent. It is a bearer secret in the
-weak sense: worthless outside the proxy, worthless to any other host, and
-rotating it means deleting one file and restarting the proxy.
-
-### Substitution, not synthesis
-
-git is given `gh` as its credential helper, so git sends
-`Authorization: Basic base64(x-access-token:<placeholder>)`. iron-proxy decodes
-HTTP Basic before substituting, so the real token lands in the header GitHub
-expects without the proxy knowing that git exists. `gh` sends the same
-placeholder as a bearer token.
-
-Rules carry `require_tls: true`, so a plain HTTP request never matches and the
-token never enters cleartext.
-
-`require` is deliberately off, for one reason. git asks github.com who it is with
-no Authorization header at all, and a `require` rejection would answer GitHub's
-401 challenge with a 403 that git cannot recover from. A request with no
-placeholder is therefore forwarded untouched, not filled in: substitution only
-replaces a value the client actually sent. The same holds for the whole sandbox
-now that every host is proxied: a host with no rule gets the placeholder as it
-was sent, and answers 401.
 
 ### The real token
 
@@ -294,23 +263,15 @@ it with launchd. Bring it back with `mise run proxy:start` and check it with
 
 ### With the proxy down
 
-No sandbox has https at all, not just remote git and gh. The proxy is in front of
-every client, so a closed port means a closed network. There is no fallback, and
+No sandbox has https at all, not only remote git and gh. The proxy sits in front
+of every client, so a closed port is a closed network. There is no fallback, and
 nothing on the host is consulted at any point.
 
 ### What this does not cover
 
 SSH remotes. A remote of the form `git@github.com:owner/repo` uses ssh, which the
 proxy refuses as a non-HTTP protocol, and the container holds no key. HTTPS
-remotes only. An `insteadOf` rule rewriting github.com to ssh would leave the
-credential path unused, though the sandbox only reads the host's top-level
-gitconfig, whose include of the dotfiles repo does not resolve inside it.
-
-Credentials outside the two GitHub hosts. `gh release download` and the archive
-downloads both follow redirects to `objects.githubusercontent.com` and
-`codeload.github.com`. Those requests pass through the proxy, but no credential
-is swapped in, so they fail at the far end instead of succeeding. Add the host to
-the secrets rules if a workflow needs it.
+remotes only.
 
 Filtering. Everything is intercepted and everything is forwarded. The proxy is a
 chokepoint for credentials, not a policy engine, and nothing here stops a sandbox
@@ -318,18 +279,16 @@ from reaching a host it wants.
 
 ### Scaffolding, and what moves later
 
-The allowlist went away. It existed to keep the placeholder out of reach, and it
-turned into an egress policy that every toolchain had to be added to. With the
-proxy in front of everything, the secrets rules alone decide where a credential
-goes, which is the smaller mechanism for the job.
+The allowlist went away, and with it the idea that the proxy polices egress. It
+existed to keep a placeholder out of reach, and it turned into a list every
+toolchain had to be added to. Injection removes both the placeholder and the list.
 
 The sandbox also gets an unused copy of iron-proxy, because `mise.toml` installs
 it for the workspace and the workspace is what the container installs. It costs
 a download and does nothing until something needs to test the policy from inside.
 
 What stays on the host for good: the proxy process, the CA private key, the
-token read, and the four `proxy:*` tasks. None of it is agent code. A sandbox
-command can ask the proxy for a token and can never read one.
+token read, and the four `proxy:*` tasks. None of it is agent code.
 
 ## Tasks
 
@@ -342,7 +301,7 @@ Build the image once before the first session, otherwise bash refuses because
 - `mise run sandbox:build` builds the image named in `config.json`
 - `mise run sandbox:stats` shows memory, cpu and pids per sandbox container
 - `mise run sandbox:prune` removes exited containers and dangling sandbox volumes
-- `mise run proxy:ca` generates the CA and the placeholder this machine uses, once
+- `mise run proxy:ca` generates the CA this machine uses, once
 - `mise run proxy:start` starts the shared proxy, or reports it already running
-- `mise run proxy:stop` stops it, which leaves every sandbox without remote git
+- `mise run proxy:stop` stops it, which leaves every sandbox without https
 - `mise run proxy:status` reports its pid and url

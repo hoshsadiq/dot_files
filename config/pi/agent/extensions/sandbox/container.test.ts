@@ -13,76 +13,46 @@ function tempCa(t: { after: (fn: () => void) => void }): string {
 	return path;
 }
 
-function withProxy(caCert: string, placeholderFile: string): SandboxSettings {
+function withProxy(caCert: string): SandboxSettings {
 	const settings = loadSandboxSettings(process.cwd());
-	return {
-		...settings,
-		proxy: { url: "http://host.containers.internal:8899", caCert, placeholderFile },
-	};
-}
-
-function tempPlaceholder(t: { after: (fn: () => void) => void }, value = "pi-sbx-abc"): string {
-	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-placeholder-"));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const path = join(dir, "placeholder");
-	writeFileSync(path, `${value}\n`);
-	return path;
+	return { ...settings, proxy: { url: "http://host.containers.internal:8899", caCert } };
 }
 
 test("the shipped config names every proxy field", () => {
 	const settings = loadSandboxSettings(process.cwd());
-	assert.ok(settings.proxy, "config.json must carry a proxy block");
-	assert.match(settings.proxy.url, /^https?:\/\/[^\s]+:\d+$/, "url needs a scheme, a host and a port");
-	assert.match(settings.proxy.placeholderFile, /\S/, "the placeholder path cannot be empty");
+	assert.ok(settings.proxy);
+	assert.match(settings.proxy.url, /^http:\/\/[^\s]+:\d+$/);
+	assert.match(settings.proxy.caCert, /\S/);
 });
 
-test("no proxy block means no environment at all", () => {
+test("no proxy block means no environment and no mount", () => {
 	const settings = loadSandboxSettings(process.cwd());
-	assert.deepEqual(resolveProxy({ ...settings, proxy: undefined }), { env: {} });
+	assert.deepEqual(resolveProxy({ ...settings, proxy: undefined }), {});
 });
 
-test("a resolved CA yields a gitconfig and nothing but the placeholder in env", (t) => {
-	const ca = tempCa(t);
-	const setup = resolveProxy(withProxy(ca, tempPlaceholder(t)));
+test("a resolved CA gives a mount under the container home", (t) => {
+	const setup = resolveProxy(withProxy(tempCa(t)));
 	assert.equal(setup.warning, undefined);
 	assert.equal(setup.mount?.destination.startsWith("/home/dev/"), true);
-
-	assert.deepEqual(setup.env, { GH_TOKEN: "pi-sbx-abc" }, "the placeholder is read and trimmed, and nothing else is exported");
-
-	const config = setup.gitConfig ?? "";
-	assert.match(config, /^\[credential\]\n\thelper =\n/m, "an empty helper resets whatever the host gitconfig set");
-	assert.match(config, /\[credential "https:\/\/github\.com"\]\n\thelper = !gh auth git-credential/);
-	// The proxy and the CA are container environment, not per-exec env, because
-	// every https client in the sandbox goes through the proxy.
 	assert.equal(setup.url, "http://host.containers.internal:8899");
-	assert.equal(setup.env.HTTPS_PROXY, undefined, "the proxy is not repeated per exec");
 });
 
-test("a missing CA withholds the environment rather than half of it", (t) => {
+test("a missing CA withholds the whole proxy", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-noca-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const setup = resolveProxy(withProxy(join(dir, "absent.crt"), tempPlaceholder(t)));
-	assert.deepEqual(setup.env, {});
+	const setup = resolveProxy(withProxy(join(dir, "absent.crt")));
+assert.equal(setup.mount, undefined);
 	assert.match(setup.warning ?? "", /absent\.crt/);
 });
 
-test("a missing placeholder withholds the environment too", (t) => {
-	const ca = tempCa(t);
-	const setup = resolveProxy(withProxy(ca, join(ca, "..", "no-placeholder")));
-	assert.deepEqual(setup.env, {});
-	assert.equal(setup.gitConfig, undefined, "no config file either, so git stays as it was");
-	assert.match(setup.warning ?? "", /proxy:ca/);
-});
-
-test("a CA under a denied path is refused", (t) => {
-	const setup = resolveProxy(withProxy("~/.ssh/id_ed25519", tempPlaceholder(t)));
-	assert.deepEqual(setup.env, {});
-	assert.match(setup.warning ?? "", /refused/);
+test("a CA under a denied path is refused", () => {
+	const setup = resolveProxy(withProxy("~/.ssh/id_ed25519"));
+assert.match(setup.warning ?? "", /refused/);
 });
 
 test("the mount lands under the container home, not the host home", (t) => {
 	const ca = tempCa(t);
-	const setup = resolveProxy(withProxy(ca, tempPlaceholder(t)));
+	const setup = resolveProxy(withProxy(ca));
 	assert.equal(setup.mount?.source, realpathSync(ca));
-	assert.equal(setup.mount?.destination.startsWith(homedir()), false, "a host path must not leak into the container");
+	assert.equal(setup.mount?.destination.startsWith(homedir()), false);
 });

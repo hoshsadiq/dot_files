@@ -1,28 +1,14 @@
-#MISE description="Generate the proxy CA and placeholder this machine uses, once"
 #!/usr/bin/env bash
+#MISE description="Generate the proxy CA this machine uses, once"
 set -euo pipefail
-config=config/pi/agent/extensions/sandbox/config.json
-ca="$(jq -r '.proxy.caCert' "$config")"
+ca="$(jq -r '.proxy.caCert' config/pi/agent/extensions/sandbox/config.json)"
 ca="${ca/#~/$HOME}"
-placeholder="$(jq -r '.proxy.placeholderFile' "$config")"
-placeholder="${placeholder/#~/$HOME}"
 dir="$(dirname "$ca")"
-mkdir -p "$dir"
-chmod 700 "$dir"
 if [ -f "$ca" ] && [ -f "$dir/ca.key" ]; then
 	printf 'CA already present: %s\n' "$ca"
-else
-	# rsa4096 rather than ed25519: the minted leaf chains must verify under every
-	# client that ends up in a sandbox, and older LibreSSL builds reject ed25519.
-	iron-proxy generate-ca -outdir "$dir" -name 'pi sandbox proxy CA'
-	chmod 600 "$dir/ca.key"
+	exit 0
 fi
-# Generated here rather than committed, so the repository never carries a value
-# any proxy would accept. Delete the file and re-run this to rotate it.
-if [ -s "$placeholder" ]; then
-	printf 'placeholder already present: %s\n' "$placeholder"
-else
-	token="$(LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 32 || true)"
-	(umask 077; printf 'pi-sbx-%s\n' "$token" >"$placeholder")
-	printf 'wrote %s\n' "$placeholder"
-fi
+mkdir -p "$dir"
+chmod 700 "$dir"
+iron-proxy generate-ca -outdir "$dir" -name 'pi sandbox proxy CA'
+chmod 600 "$dir/ca.key"

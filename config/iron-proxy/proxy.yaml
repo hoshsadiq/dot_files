@@ -1,17 +1,7 @@
-# The one egress proxy git and gh use inside a sandbox.
-#
-# A sandbox holds a placeholder, never the token. This proxy swaps the
-# placeholder for the real token on the way out. `mise run proxy:start` supplies
-# the CA paths, the tunnel port and the token by environment, so this file holds
-# no machine specific path and no secret.
 dns:
-  # Nothing resolves through the proxy: git and gh are pointed at its tunnel by
-  # settings, and its port would need a privilege the operator does not have.
   enabled: false
 
 proxy:
-  # Tunnelling only. The interception listeners still have to bind something,
-  # and a port below 1024 is refused on macOS without root.
   http_listen: "127.0.0.1:0"
   https_listen: "127.0.0.1:0"
 
@@ -19,40 +9,31 @@ tls:
   mode: "mitm"
 
 metrics:
-  # Nothing scrapes this machine, and the default would open a port nobody asked
-  # for on every interface.
   listen: "127.0.0.1:0"
 
 transforms:
-  # Everything a sandbox sends over https arrives here, because HTTPS_PROXY is
-  # set on the container. There is no allowlist: traffic is forwarded, and only
-  # the rules below decide whether a credential is swapped in. The placeholder is
-  # inert everywhere else, so a host with no rule sees it unchanged and answers
-  # 401 rather than anything useful.
+  # Two entries because git-upload-pack and receive-pack take Basic only, and the
+  # API takes Bearer only.
   - name: secrets
     config:
       secrets:
-        # Placeholder substitution, not synthesis. The sandbox sends the
-        # placeholder inside the tunnel, in clear, and the proxy decodes HTTP
-        # Basic before substituting. That is how git gets a real token without
-        # the proxy knowing a credential helper exists.
-        #
-        # require_tls keeps the credential off any plain HTTP request.
-        #
-        # require is deliberately unset. git asks github.com who it is with no
-        # Authorization header at all, and a rejection there would answer
-        # GitHub's 401 challenge with a 403 git cannot recover from.
         - source:
             type: env
             var: IRON_GITHUB_TOKEN
-          replace:
-            # __PLACEHOLDER__ becomes this machine's generated value when proxy:start
-            # renders this file beside the CA.
-            proxy_value: "__PLACEHOLDER__"
-            match_headers: ["Authorization"]
+          inject:
+            header: "Authorization"
+            formatter: 'Basic {{ base64 "x-access-token:" .Value }}'
           rules:
             - host: "github.com"
               require_tls: true
+
+        - source:
+            type: env
+            var: IRON_GITHUB_TOKEN
+          inject:
+            header: "Authorization"
+            formatter: "Bearer {{ .Value }}"
+          rules:
             - host: "api.github.com"
               require_tls: true
 

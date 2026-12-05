@@ -16,21 +16,15 @@ export interface SandboxSettings {
 	proxy?: ProxySettings;
 }
 
-/** The shared host proxy a sandbox authenticates through, never with a real token. */
+/** gh refuses to start without a token; the proxy overwrites whatever it sends. */
 export interface ProxySettings {
 	url: string;
-	/** The proxy CA, mounted read-only so the container can verify minted certs. */
 	caCert: string;
-	/** Generated per machine by `mise run proxy:ca`, so the repo carries no real one. */
-	placeholderFile: string;
 }
 
 export interface ProxySetup {
 	url?: string;
-	env: Record<string, string>;
 	mount?: Mount;
-	/** The git config this container needs, mounted read-only beside the CA. */
-	gitConfig?: string;
 	warning?: string;
 }
 
@@ -85,9 +79,7 @@ const SECRETS = [
 	// The proxy CA key, not its certificate: the sandbox is handed ca.crt, and
 	// anything that can mint certificates this proxy's clients trust must stay out.
 	".config/iron-proxy/ca.key",
-	// The generated placeholder takes this directory out of reach anyway, and the
-	// log records the paths other sandboxes asked for.
-	".config/iron-proxy/placeholder",
+	// The log records the paths other sandboxes asked for.
 	".config/iron-proxy/proxy.log",
 	".config/iron-proxy/proxy.log.1",
 	".config/sops",
@@ -150,14 +142,11 @@ function mountsOf(config: Record<string, unknown>, key: keyof SandboxSettings["m
 function proxyOf(defaults: Record<string, unknown>): ProxySettings | undefined {
 	const proxy = defaults.proxy;
 	if (proxy === undefined || proxy === null) return undefined;
-	const { url, caCert, placeholderFile } = (proxy ?? {}) as Record<string, unknown>;
-	if (typeof url !== "string" || typeof caCert !== "string" || typeof placeholderFile !== "string") {
-		throw new SandboxUnavailableError("sandbox config needs proxy.url, proxy.caCert and proxy.placeholderFile");
+	const { url, caCert } = (proxy ?? {}) as Record<string, unknown>;
+	if (typeof url !== "string" || typeof caCert !== "string" || !url || !caCert) {
+		throw new SandboxUnavailableError("sandbox config needs proxy.url and proxy.caCert");
 	}
-	if (!url || !caCert || !placeholderFile) {
-		throw new SandboxUnavailableError("sandbox config has an empty proxy.url, proxy.caCert or proxy.placeholderFile");
-	}
-	return { url, caCert, placeholderFile };
+	return { url, caCert };
 }
 
 function readOverride(workspace: string, projectTrusted: boolean): Record<string, unknown> {
@@ -186,9 +175,6 @@ function buildSettings(defaults: Record<string, unknown>, override: Record<strin
 			// Credentials are never a default. Only a trusted repo may ask, by name.
 			credentials: mountsOf(override, "credentials"),
 		},
-		// A repo may not redirect the proxy or name its own CA. There is one
-		// proxy, and letting a config point the sandbox elsewhere would hand the
-		// placeholder to whatever answers.
 		proxy: proxyOf(defaults),
 	};
 }
@@ -328,59 +314,14 @@ export function resolveReadOnlyMounts(
  */
 export function resolveProxy(settings: SandboxSettings): ProxySetup {
 	const proxy = settings.proxy;
-	if (!proxy) return { env: {} };
+	if (!proxy) return {};
 	const { mounts, warnings } = resolveReadOnlyMounts([{ path: proxy.caCert, required: false }]);
 	const mount = mounts[0];
 	if (!mount) {
 		const reason = warnings[0] ?? `${proxy.caCert} does not exist on this host`;
-		return { env: {}, warning: `${reason}, so git and gh have no credential path` };
+		return { warning: `${reason}, so git and gh have no credential path` };
 	}
-	const placeholderPath = resolve(proxy.placeholderFile.replace(/^~(?=\/|$)/, homedir()));
-	const placeholder = existsSync(placeholderPath) ? readFileSync(placeholderPath, "utf8").trim() : "";
-	if (!placeholder) {
-		return {
-			env: {},
-			warning: `${proxy.placeholderFile} is missing, so git and gh have no credential path. Run mise run proxy:ca`,
-		};
-	}
-	// The value is written into a shell environment and into a config file by
-	// proxy:start, so anything outside this alphabet is a corrupted placeholder
-	// rather than a stricter one.
-	if (!/^[A-Za-z0-9._-]+$/.test(placeholder)) {
-		return {
-			env: {},
-			warning: `${proxy.placeholderFile} holds characters a placeholder cannot carry, so git and gh have no credential path`,
-		};
-	}
-	return {
-		url: proxy.url,
-		// Rides on each exec, so a toolchain install during session start never
-		// picks it up.
-		env: { GH_TOKEN: placeholder },
-		mount,
-		gitConfig: gitConfigFor(proxy, mount),
-	};
-}
-
-/**
- * The git settings this container needs, as a config file rather than a pile of
- * GIT_CONFIG_* variables. It mounts over `~/.config/git/config`, which git reads
- * after `~/.gitconfig`, so the url-scoped entries here win where both speak.
- *
- * The proxy and the CA are not here: they arrive in the container environment,
- * which is where a global HTTPS_PROXY has to live anyway.
- */
-export function gitConfigFor(_proxy: ProxySettings, _mount: Mount): string {
-	return [
-		"# Written by the pi sandbox extension for this container.",
-		"[credential]",
-		// An empty value resets the helper list, so gh alone answers for github.com
-		// however the host gitconfig is configured.
-		"\thelper =",
-		'[credential "https://github.com"]',
-		"\thelper = !gh auth git-credential",
-		"",
-	].join("\n");
+	return { url: proxy.url, mount };
 }
 
 function logLines(names: SandboxNames, lines: string[]): void {
@@ -476,6 +417,9 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings, pr
 		// Go reads guest vCPUs, so the limit comes from the container's cpu count.
 		GOMAXPROCS: cpus,
 		GOFLAGS: `-p=${cpus}`,
+		// gh exits before it sends anything without a token, and the proxy
+		// overwrites whatever it sends, so the value is a flag, not a credential.
+		GH_TOKEN: "injected-by-proxy",
 	};
 	// The proxy is container wide, so every https client needs it and every one
 	// of them has to trust the certificate it mints. These are the names the
@@ -519,26 +463,9 @@ export async function containerHasMount(name: string, destination: string): Prom
 	return result.stdout.split("\n").some((line) => line.trim() === destination);
 }
 
-/**
- * Whether gh resolves to the image wrapper. A container from an older image has
- * a gh that dials out directly, and one that will send the placeholder to
- * GitHub, so the credential path is withheld rather than half offered.
- */
-export async function ghIsWrapped(name: string): Promise<boolean> {
-	const result = await podman(["exec", name, "sh", "-c", "command -v gh"]);
-	return result.code === 0 && result.stdout.trim() === "/usr/local/bin/gh";
-}
-
-/**
- * Why this container cannot use the proxy, or nothing. Both facts come from
- * outside the config: a reused container keeps the mounts and the image it was
- * created with, so the host's view of the proxy says nothing about the
- * container's ability to reach it.
- */
 export async function proxyObstacle(names: SandboxNames, proxy: ProxySetup): Promise<string | undefined> {
 	if (!proxy.mount) return undefined;
 	if (!(await containerHasMount(names.container, proxy.mount.destination))) return "predates the proxy CA mount";
-	if (!(await ghIsWrapped(names.container))) return "has no gh wrapper, so gh would bypass the proxy";
 	return undefined;
 }
 
@@ -556,10 +483,6 @@ export async function createContainer(
 	if (proxy?.mount) mounts.push(proxy.mount);
 	logLines(names, warnings);
 	mkdirSync(names.scratchDir, { recursive: true, mode: 0o700 });
-	// Written before the container exists and mounted read-only, so git reads a
-	// config file rather than a set of variables nothing can inspect later.
-	const gitConfig = resolveProxy(settings).gitConfig;
-	if (gitConfig) writeFileSync(join(names.scratchDir, "gitconfig"), gitConfig, { mode: 0o644 });
 	const args = [
 		"create",
 		"--name",
@@ -601,9 +524,6 @@ export async function createContainer(
 		"--volume",
 		`${names.scratchDir}:/tmp:rw,z`,
 	];
-	if (gitConfig) {
-		args.push("--volume", `${join(names.scratchDir, "gitconfig")}:${CONTAINER_HOME}/.config/git/config:ro,z`);
-	}
 	// A linked worktree keeps its git metadata outside the workspace, in the
 	// parent repo, so the directory the client would have detached otherwise.
 	const gitDir = gitCommonDir(names.workspace);
@@ -774,27 +694,13 @@ async function classifyExit(
 	return { exitCode: code ?? KILLED_EXIT };
 }
 
-/**
- * The only bash backend: every command is a `podman exec`. A container that is
- * not running is an error, never a reason to fall back to the host.
- *
- * `sandboxEnv` rides on each exec rather than on the container, so the toolchain
- * install that runs alongside a session keeps reaching the network directly.
- * Provisioning is the one step that must not depend on the proxy being up. It is
- * read per call, so a session that finds the proxy usable only after the
- * container is up still puts it in front of the next command.
- */
-export function createSandboxBashOperations(
-	names: SandboxNames,
-	sandboxEnv: () => Record<string, string> = () => ({}),
-): BashOperations {
+export function createSandboxBashOperations(names: SandboxNames): BashOperations {
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
 			if (signal?.aborted) throw new Error("aborted");
 			const pidFile = `/tmp/pi-sbx-${randomUUID()}.pid`;
 			const args = ["exec", "--workdir", cwd || names.workspace];
 			for (const [key, value] of forwardedEnvironment(env)) args.push("--env", `${key}=${value}`);
-			for (const [key, value] of Object.entries(sandboxEnv())) args.push("--env", `${key}=${value}`);
 			// setsid gives the command its own process group so a cancelled call can be
 			// killed whole. The wrapper runs the command as a child and waits on it with
 			// stderr dropped, so a signal death reports 128 + signal quietly.
