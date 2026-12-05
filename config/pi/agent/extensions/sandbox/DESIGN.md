@@ -207,24 +207,28 @@ running container that predates the mount is left without the proxy and told why
 
 ### Injection, not substitution
 
-There is no placeholder to swap, because the proxy decides what to add:
+There is no placeholder to swap, because the proxy decides what to add. Two
+entries, because GitHub's surfaces disagree on the scheme and neither header
+works on the other:
 
-```yaml
-- source: {type: env, var: IRON_GITHUB_TOKEN}
-  inject:
-    header: "Authorization"
-    formatter: 'Basic {{ base64 "x-access-token:" .Value }}'
-  rules:
-    - host: "github.com"
-      require_tls: true
-```
+| Scheme | Hosts | Why |
+| --- | --- | --- |
+| `Basic x-access-token:<token>` | `github.com`, `gist.github.com` | `git-upload-pack` and `receive-pack` answer only to Basic |
+| Basic, on `/token` only | `ghcr.io` | the registry exchange takes Basic, and the scoped bearer it returns must not be overwritten |
+| `Bearer <token>` | `api.github.com`, `uploads.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `npm.pkg.github.com`, `maven.pkg.github.com`, `nuget.pkg.github.com`, `rubygems.pkg.github.com` | every one of them answers Bearer and refuses Basic for the same request |
 
-Two entries, because GitHub's two surfaces disagree. `git-upload-pack` and
-`receive-pack` answer only to Basic, and `api.github.com` answers only to Bearer.
-Neither scheme works on the other.
+Those were measured against the live upstreams, not assumed. `raw.githubusercontent.com`
+and `codeload` return 404 anonymously and 200 with the header, and `ghcr.io/token`
+returns 200 to Basic and 403 to Bearer.
 
-`require_tls` keeps the token out of any plain HTTP request. A host with no rule
-gets no header at all, so a sandbox request to anywhere else arrives anonymous.
+`require_tls` keeps the token out of any plain HTTP request, which the proxy log
+shows directly: a cleartext request matches no rule and is forwarded with no
+`swapped` annotation. A host with no rule gets no header at all, so a sandbox
+request to anywhere else arrives anonymous.
+
+`objects.githubusercontent.com` deliberately has no rule. Git LFS and workflow
+artifacts arrive there with a signed URL issued by the API call, so a header is
+not what authenticates them.
 
 ### What a sandbox can do to the operator's GitHub account
 

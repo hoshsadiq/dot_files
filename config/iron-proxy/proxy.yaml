@@ -12,8 +12,8 @@ metrics:
   listen: "127.0.0.1:0"
 
 transforms:
-  # Two entries because git-upload-pack and receive-pack take Basic only, and the
-  # API takes Bearer only.
+  # The Basic hosts: git-upload-pack and receive-pack answer only to Basic, and a
+  # registry token endpoint takes Basic too. Bearer on any of them is a 401 or 403.
   - name: secrets
     config:
       secrets:
@@ -26,7 +26,16 @@ transforms:
           rules:
             - host: "github.com"
               require_tls: true
+            - host: "gist.github.com"
+              require_tls: true
+            # Only the token exchange. A registry hands back a scoped bearer for
+            # the blobs themselves, and overwriting that breaks the pull.
+            - host: "ghcr.io"
+              paths: ["/token", "/token/*"]
+              require_tls: true
 
+        # The Bearer hosts: the API, its upload endpoint, archives, raw files and
+        # the package registries.
         - source:
             type: env
             var: IRON_GITHUB_TOKEN
@@ -35,6 +44,20 @@ transforms:
             formatter: "Bearer {{ .Value }}"
           rules:
             - host: "api.github.com"
+              require_tls: true
+            - host: "uploads.github.com"
+              require_tls: true
+            - host: "codeload.github.com"
+              require_tls: true
+            - host: "raw.githubusercontent.com"
+              require_tls: true
+            - host: "npm.pkg.github.com"
+              require_tls: true
+            - host: "maven.pkg.github.com"
+              require_tls: true
+            - host: "nuget.pkg.github.com"
+              require_tls: true
+            - host: "rubygems.pkg.github.com"
               require_tls: true
 
 log:
