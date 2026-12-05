@@ -38,7 +38,7 @@ RUN case "$(uname -m)" in \
 # tool the operator has pinned.
 RUN groupadd --gid 1000 dev \
 	&& useradd --uid 1000 --gid 1000 --create-home --home-dir /home/dev --shell /bin/bash dev \
-	&& install -d -o dev -g dev /mise /cache /home/dev/.config/mise /home/dev/.config/git \
+	&& install -d -o dev -g dev /mise /cache /home/dev/.config/mise \
 	&& : > /home/dev/.config/mise/config.toml \
 	&& chown -R dev:dev /home/dev/.config
 
