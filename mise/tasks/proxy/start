@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="Start the host proxy every sandbox sends https through"
+#MISE depends=["proxy:ca"]
+#USAGE flag "--restart" help="Restart even when the port, policy and CA are unchanged"
 set -euo pipefail
-mise run proxy:ca
 config=config/pi/agent/extensions/sandbox/config.json
 url="$(jq -r '.proxy.url // ""' "$config")"
 ca="$(jq -r '.proxy.caCert // ""' "$config")"
@@ -23,11 +24,11 @@ fingerprint="$dir/policy.sha"
 policy=config/iron-proxy/proxy.yaml
 sum="$({ printf '%s\n' "$url"; cat "$ca" "$policy"; } | shasum -a 256 | cut -d' ' -f1)"
 if [ -f "$pidfile" ] && [ "$(ps -p "$(cat "$pidfile")" -o comm= 2>/dev/null)" = "iron-proxy" ]; then
-	if [ -f "$fingerprint" ] && [ "$(cat "$fingerprint")" = "$sum" ]; then
+	if [ "${usage_restart:-false}" != "true" ] && [ -f "$fingerprint" ] && [ "$(cat "$fingerprint")" = "$sum" ]; then
 		printf 'already running: pid %s, port %s\n' "$(cat "$pidfile")" "$port"
 		exit 0
 	fi
-	printf 'the port, policy or CA changed since this proxy started, restarting it\n' >&2
+	printf 'restarting the proxy\n' >&2
 	mise run proxy:stop >/dev/null 2>&1 || true
 fi
 rm -f "$pidfile"
@@ -47,7 +48,8 @@ IRON_TLS_CA_KEY="$dir/ca.key" \
 IRON_PROXY_TUNNEL_LISTEN="127.0.0.1:$port" \
 	nohup iron-proxy -config "$policy" >>"$log" 2>&1 &
 pid="$!"
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+deadline=$((SECONDS + 10))
+while [ "$SECONDS" -lt "$deadline" ]; do
 	kill -0 "$pid" 2>/dev/null || break
 	if lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | grep -qx "$pid"; then
 		printf '%s' "$pid" >"$pidfile"
@@ -55,7 +57,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
 		printf 'listening: pid %s, port %s\n' "$pid" "$port"
 		exit 0
 	fi
-	sleep 0.5
+	sleep 0.1
 done
 if kill -0 "$pid" 2>/dev/null; then
 	printf 'pid %s is alive but does not own port %s; killing it\n' "$pid" "$port" >&2

@@ -12,10 +12,10 @@ if [ "$(ps -p "$pid" -o comm= 2>/dev/null)" != "iron-proxy" ]; then
 	exit 0
 fi
 kill -TERM "$pid"
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-	kill -0 "$pid" 2>/dev/null || break
-	sleep 0.3
+deadline=$((SECONDS + 3))
+while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+	sleep 0.1
 done
-kill -0 "$pid" 2>/dev/null && kill -KILL "$pid"
+kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" && sleep 0.1
 rm -f "$pidfile"
 printf 'stopped: pid %s\n' "$pid"
