@@ -79,9 +79,9 @@ const SECRETS = [
 	// The proxy CA key, not its certificate: the sandbox is handed ca.crt, and
 	// anything that can mint certificates this proxy's clients trust must stay out.
 	".config/iron-proxy/ca.key",
-	// The log records the paths other sandboxes asked for.
-	".config/iron-proxy/proxy.log",
-	".config/iron-proxy/proxy.log.1",
+	// The log records the paths other sandboxes asked for, and rotation numbers it.
+	".config/iron-proxy/proxy.log*",
+	".config/iron-proxy/policy.sha",
 	".config/sops",
 	".docker",
 	".netrc",
@@ -231,10 +231,12 @@ function containerDestination(absolute: string): string {
 	return isUnder(absolute, home) ? join(CONTAINER_HOME, absolute.slice(home.length)) : join(CONTAINER_HOME, absolute);
 }
 
-function deniedRoots(): Array<{ label: string; roots: string[] }> {
+/** A trailing star matches by prefix, for files whose name carries a number. */
+function deniedRoots(): Array<{ label: string; roots: string[]; prefix: boolean }> {
 	return [...SECRETS, ...HOST_CACHES].map((label) => {
-		const denied = join(homedir(), label);
-		return { label, roots: [denied, hostPath(denied) ?? denied] };
+		const prefix = label.endsWith("*");
+		const denied = join(homedir(), prefix ? label.slice(0, -1) : label);
+		return { label, roots: [denied, hostPath(denied) ?? denied], prefix };
 	});
 }
 
@@ -243,8 +245,9 @@ function deniedRoots(): Array<{ label: string; roots: string[] }> {
  * case is the one that matters: mounting `~` would hand over every secret below.
  */
 function refusalReason(configured: string, resolved: string): string | undefined {
-	for (const { label, roots } of deniedRoots()) {
-		if (roots.some((root) => isUnder(configured, root) || isUnder(resolved, root))) {
+	for (const { label, roots, prefix } of deniedRoots()) {
+		const hit = (path: string, root: string) => (prefix ? path.startsWith(root) : isUnder(path, root));
+		if (roots.some((root) => hit(configured, root) || hit(resolved, root))) {
 			return `refused: ${label} is never mounted into the sandbox`;
 		}
 		if (roots.some((root) => isUnder(root, resolved))) {
