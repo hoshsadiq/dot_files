@@ -31,23 +31,6 @@ RUN case "$(uname -m)" in \
 	&& rm /tmp/mise.tar.gz \
 	&& mise --version
 
-# gh reads its proxy from the environment and nothing else, so one wrapper keeps
-# the proxy on gh's own process. It takes both values from the sandbox gitconfig,
-# where every other proxy setting already lives, and refuses to run unconfigured
-# rather than dialling out with the placeholder.
-RUN printf '%s\n' \
-	'#!/bin/sh' \
-	'set -eu' \
-	'url="$(git config --get http.https://github.com.proxy || true)"' \
-	'ca="$(git config --get http.https://github.com.sslCAInfo || true)"' \
-	'if [ -z "$url" ] || [ -z "$ca" ]; then' \
-	'printf "gh: no credential proxy for this sandbox, refusing to dial out\n" >&2' \
-	'exit 1' \
-	'fi' \
-	'HTTPS_PROXY="$url" SSL_CERT_FILE="$ca" exec /usr/bin/gh "$@"' \
-	> /usr/local/bin/gh \
-	&& chmod 0755 /usr/local/bin/gh
-
 # uid/gid 1000 is what `--userns=keep-id:uid=1000,gid=1000` maps the host user to.
 # /mise and /cache are volume mount points; owning them here gives a fresh volume
 # the right owner when podman copies the image directory into it. The empty mise

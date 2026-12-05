@@ -26,6 +26,7 @@ export interface ProxySettings {
 }
 
 export interface ProxySetup {
+	url?: string;
 	env: Record<string, string>;
 	mount?: Mount;
 	/** The git config this container needs, mounted read-only beside the CA. */
@@ -352,8 +353,9 @@ export function resolveProxy(settings: SandboxSettings): ProxySetup {
 		};
 	}
 	return {
-		// The credential itself, because gh reads its proxy from the environment
-		// and nothing else. Every git setting lives in the config file below.
+		url: proxy.url,
+		// Rides on each exec, so a toolchain install during session start never
+		// picks it up.
 		env: { GH_TOKEN: placeholder },
 		mount,
 		gitConfig: gitConfigFor(proxy, mount),
@@ -364,8 +366,11 @@ export function resolveProxy(settings: SandboxSettings): ProxySetup {
  * The git settings this container needs, as a config file rather than a pile of
  * GIT_CONFIG_* variables. It mounts over `~/.config/git/config`, which git reads
  * after `~/.gitconfig`, so the url-scoped entries here win where both speak.
+ *
+ * The proxy and the CA are not here: they arrive in the container environment,
+ * which is where a global HTTPS_PROXY has to live anyway.
  */
-export function gitConfigFor(proxy: ProxySettings, mount: Mount): string {
+export function gitConfigFor(_proxy: ProxySettings, _mount: Mount): string {
 	return [
 		"# Written by the pi sandbox extension for this container.",
 		"[credential]",
@@ -374,9 +379,6 @@ export function gitConfigFor(proxy: ProxySettings, mount: Mount): string {
 		"\thelper =",
 		'[credential "https://github.com"]',
 		"\thelper = !gh auth git-credential",
-		'[http "https://github.com"]',
-		`\tproxy = ${proxy.url}`,
-		`\tsslCAInfo = ${mount.destination}`,
 		"",
 	].join("\n");
 }
@@ -448,7 +450,7 @@ function firstLine(text: string): string {
 	return line ? (line.length > 160 ? `${line.slice(0, 157)}...` : line) : "no output";
 }
 
-function containerEnvironment(names: SandboxNames, settings: SandboxSettings): string[] {
+function containerEnvironment(names: SandboxNames, settings: SandboxSettings, proxy?: ProxySetup): string[] {
 	const cpus = String(settings.cpus);
 	const env: Record<string, string> = {
 		HOME: CONTAINER_HOME,
@@ -475,6 +477,19 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings): s
 		GOMAXPROCS: cpus,
 		GOFLAGS: `-p=${cpus}`,
 	};
+	// The proxy is container wide, so every https client needs it and every one
+	// of them has to trust the certificate it mints. These are the names the
+	// common clients read; a client none of them covers fails closed.
+	if (proxy?.mount) {
+		Object.assign(env, {
+			HTTPS_PROXY: proxy.url,
+			SSL_CERT_FILE: proxy.mount.destination,
+			CURL_CA_BUNDLE: proxy.mount.destination,
+			REQUESTS_CA_BUNDLE: proxy.mount.destination,
+			NODE_EXTRA_CA_CERTS: proxy.mount.destination,
+			GIT_SSL_CAINFO: proxy.mount.destination,
+		});
+	}
 	return Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]);
 }
 
@@ -530,7 +545,7 @@ export async function proxyObstacle(names: SandboxNames, proxy: ProxySetup): Pro
 export async function createContainer(
 	names: SandboxNames,
 	settings: SandboxSettings,
-	proxyMount?: Mount,
+	proxy?: ProxySetup,
 ): Promise<string[]> {
 	const entries = [
 		...settings.mounts.readOnly.map((path) => ({ path, required: false })),
@@ -538,7 +553,7 @@ export async function createContainer(
 		...settings.mounts.credentials.map((path) => ({ path, required: true, credential: true })),
 	];
 	const { mounts, warnings } = resolveReadOnlyMounts(entries);
-	if (proxyMount) mounts.push(proxyMount);
+	if (proxy?.mount) mounts.push(proxy.mount);
 	logLines(names, warnings);
 	mkdirSync(names.scratchDir, { recursive: true, mode: 0o700 });
 	// Written before the container exists and mounted read-only, so git reads a
@@ -594,7 +609,7 @@ export async function createContainer(
 	const gitDir = gitCommonDir(names.workspace);
 	if (gitDir) args.push("--volume", `${gitDir}:${gitDir}:rw,z`);
 	for (const mount of mounts) args.push("--volume", `${mount.source}:${mount.destination}:ro,z`);
-	args.push(...containerEnvironment(names, settings));
+	args.push(...containerEnvironment(names, settings, proxy));
 	args.push(settings.image, "sleep", "infinity");
 	const result = await podman(args, 5 * 60 * 1000);
 	if (result.code !== 0) {
@@ -700,11 +715,11 @@ async function runMiseInstall(names: SandboxNames): Promise<string[]> {
 export async function ensureSandbox(
 	names: SandboxNames,
 	settings: SandboxSettings,
-	proxyMount?: Mount,
+	proxy?: ProxySetup,
 ): Promise<string[]> {
 	return withRepoLock(names.lockFile, async () => {
 		let warnings: string[] = [];
-		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings, proxyMount);
+		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings, proxy);
 		if (!(await containerRunning(names.container))) {
 			const result = await podman(["start", names.container], 2 * 60 * 1000);
 			if (result.code !== 0) {

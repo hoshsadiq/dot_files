@@ -65,7 +65,7 @@ export default function (pi: ExtensionAPI) {
 			// The credential path is part of preparation, so a command that starts
 			// before it is settled waits rather than running unauthenticated.
 			preparation = (async () => {
-				const warnings = await ensureSandbox(names, resolved, proxy.mount);
+				const warnings = await ensureSandbox(names, resolved, proxy);
 				ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
 				for (const warning of warnings) ctx.ui.notify(`Sandbox mount ${warning}`, "warning");
 				// Reusing a container keeps its old mounts and its old image, so the

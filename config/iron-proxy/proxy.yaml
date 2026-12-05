@@ -24,16 +24,11 @@ metrics:
   listen: "127.0.0.1:0"
 
 transforms:
-  # Default deny, and deliberately short: the repository host git talks to and
-  # the API host gh talks to. Everything else in the sandbox keeps its own
-  # direct egress, so this list can never turn a slow day into a network outage
-  # for a toolchain.
-  - name: allowlist
-    config:
-      rules:
-        - host: "github.com"
-        - host: "api.github.com"
-
+  # Everything a sandbox sends over https arrives here, because HTTPS_PROXY is
+  # set on the container. There is no allowlist: traffic is forwarded, and only
+  # the rules below decide whether a credential is swapped in. The placeholder is
+  # inert everywhere else, so a host with no rule sees it unchanged and answers
+  # 401 rather than anything useful.
   - name: secrets
     config:
       secrets:

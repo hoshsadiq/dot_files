@@ -52,13 +52,10 @@ test("a resolved CA yields a gitconfig and nothing but the placeholder in env", 
 	const config = setup.gitConfig ?? "";
 	assert.match(config, /^\[credential\]\n\thelper =\n/m, "an empty helper resets whatever the host gitconfig set");
 	assert.match(config, /\[credential "https:\/\/github\.com"\]\n\thelper = !gh auth git-credential/);
-	assert.match(config, /\[http "https:\/\/github\.com"\]\n\tproxy = http:\/\/host\.containers\.internal:8899/);
-	assert.match(config, new RegExp(`sslCAInfo = ${setup.mount?.destination.replace(/[/.]/g, "\\$&")}`));
-	// Nothing global, or every other https client in the sandbox would sit behind
-	// the allowlist instead of using its own egress.
-	for (const key of ["HTTPS_PROXY", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "GIT_CONFIG_COUNT", "SANDBOX_PROXY_URL"]) {
-		assert.equal(setup.env[key], undefined, `${key} must not be exported`);
-	}
+	// The proxy and the CA are container environment, not per-exec env, because
+	// every https client in the sandbox goes through the proxy.
+	assert.equal(setup.url, "http://host.containers.internal:8899");
+	assert.equal(setup.env.HTTPS_PROXY, undefined, "the proxy is not repeated per exec");
 });
 
 test("a missing CA withholds the environment rather than half of it", (t) => {
