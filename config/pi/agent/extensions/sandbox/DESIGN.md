@@ -67,7 +67,8 @@ Refusals are hard-coded and beat any config entry:
 - credentials: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gh`,
   `~/.config/gcloud`, `~/.config/containers`, `~/.config/sops`, `~/.docker`,
   `~/.netrc`, `~/.npmrc`, `~/.pi/agent`, `~/.cargo/credentials.toml`,
-  `~/.terraform.d`
+  `~/.terraform.d`, and inside `~/.config/iron-proxy` the CA key, the
+  placeholder and the proxy log
 - host caches: `~/.cache`, `~/.local/share/mise`, `~/.local/state`,
   `~/Library/Caches`
 - host binaries: `/bin`, `/sbin`, `/usr`, `/lib`, `/lib64`, `/opt/homebrew`,
@@ -226,19 +227,24 @@ shim the wrapper still beats, because `/usr/local/bin` leads `PATH`.
 
 This is the part to read before trusting the setup. A sandbox holds the
 operator's full GitHub authority for `github.com` and `api.github.com`. Not read
-access to a repository, not a subset of it: whatever `gh auth token` returns, up
-to creating repositories and adding deploy keys. Any sandbox on this machine can
-use it without asking anything to be registered, because one proxy serves them
-all and the placeholder is the whole of the credential.
+access to a repository, not a subset of it: whatever `gh auth token` returns.
+That includes write access to organisation repositories, repository settings and
+deploy keys. Any sandbox on this machine can use it without registering
+anything, because one proxy serves them all and the placeholder is the whole of
+the credential.
 
 Three things bound that, and none of them is a scope.
 
 - The placeholder works only against the proxy on this machine. Published or
   copied anywhere else, it reaches nothing, because no other proxy knows it.
-- Rotating it is one step. Delete `~/.config/iron-proxy/placeholder`, run
-  `mise run proxy:start`, and every sandbox loses the credential path at once.
-- The placeholder is not in the repository. `mise run proxy:ca` generates it on
-  this machine, and the committed policy carries `__PLACEHOLDER__` where it goes.
+- Rotating it revokes a leaked copy in one step. Delete the placeholder file and
+  run `mise run proxy:start`, which generates a new one and restarts. Running
+  sessions keep the dead value until pi restarts, so new sessions get the new
+  path and old ones lose it.
+- The committed files hold no placeholder. `mise run proxy:ca` generates it on
+  this machine, and the policy in the repository carries `__PLACEHOLDER__` where
+  it goes. Evidence and scratch under `.omo/` is written on this machine, and it
+  redacts the value.
 
 A fine-grained token, scoped to the repositories agents actually need, would
 replace this with a deliberately small authority. That is the follow-up. Until

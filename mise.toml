@@ -72,6 +72,22 @@ if [ ! -s "$placeholderFile" ]; then
 	exit 1
 fi
 placeholder="$(cat "$placeholderFile")"
+# Both paths come from a tracked file, and they decide where a secret is written
+# and which directory gets chmod 700. A branch that edits them must not move
+# either outside the one directory this machine keeps proxy state in.
+case "$ca:$placeholderFile" in
+"$HOME"/.config/iron-proxy/*:"$HOME"/.config/iron-proxy/*) ;;
+*)
+	echo "proxy.caCert and proxy.placeholderFile must live under $HOME/.config/iron-proxy" >&2
+	exit 1
+	;;
+esac
+# The value is rendered into the policy with sed, so anything outside this
+# alphabet is a corrupted file rather than a stricter placeholder.
+if ! printf '%s' "$placeholder" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+	echo "$placeholderFile holds characters a placeholder cannot carry" >&2
+	exit 1
+fi
 port="$(printf '%s' "$url" | sed -E 's#^[a-z]+://[^:/]+:([0-9]+).*$#\\1#')"
 case "$port" in
 '' | *[!0-9]*)
@@ -93,7 +109,7 @@ ca_sum="$(
 		cat "$ca" "$placeholderFile" "$policy"
 	} | shasum -a 256 | cut -d' ' -f1
 )"
-is_proxy() { ps -p "$1" -o command= 2>/dev/null | grep -q 'iron-proxy'; }
+is_proxy() { [ "$(ps -p "$1" -o comm= 2>/dev/null)" = "iron-proxy" ]; }
 if [ -f "$pidfile" ] && is_proxy "$(cat "$pidfile")"; then
 	if [ -f "$fingerprint" ] && [ "$(cat "$fingerprint")" = "$ca_sum" ]; then
 		printf 'already running: pid %s, port %s\n' "$(cat "$pidfile")" "$port"
@@ -167,7 +183,7 @@ fi
 pid="$(cat "$pidfile")"
 # The pidfile outlives a reboot, and pids get reused. Signalling a stranger
 # because a stale file names its number is worse than doing nothing.
-if ! ps -p "$pid" -o command= 2>/dev/null | grep -q 'iron-proxy'; then
+if [ "$(ps -p "$pid" -o comm= 2>/dev/null)" != "iron-proxy" ]; then
 	echo "pid $pid is not the proxy any more, removing the stale pidfile" >&2
 	rm -f "$pidfile"
 	exit 0

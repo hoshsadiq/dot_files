@@ -82,6 +82,11 @@ const SECRETS = [
 	// The proxy CA key, not its certificate: the sandbox is handed ca.crt, and
 	// anything that can mint certificates this proxy's clients trust must stay out.
 	".config/iron-proxy/ca.key",
+	// The generated placeholder takes this directory out of reach anyway, and the
+	// log records the paths other sandboxes asked for.
+	".config/iron-proxy/placeholder",
+	".config/iron-proxy/proxy.log",
+	".config/iron-proxy/proxy.log.1",
 	".config/sops",
 	".docker",
 	".netrc",
@@ -333,6 +338,15 @@ export function resolveProxy(settings: SandboxSettings): ProxySetup {
 		return {
 			env: {},
 			warning: `${proxy.placeholderFile} is missing, so git and gh have no credential path. Run mise run proxy:ca`,
+		};
+	}
+	// The value is written into a shell environment and into a config file by
+	// proxy:start, so anything outside this alphabet is a corrupted placeholder
+	// rather than a stricter one.
+	if (!/^[A-Za-z0-9._-]+$/.test(placeholder)) {
+		return {
+			env: {},
+			warning: `${proxy.placeholderFile} holds characters a placeholder cannot carry, so git and gh have no credential path`,
 		};
 	}
 	return {
