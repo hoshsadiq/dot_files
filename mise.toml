@@ -2,14 +2,12 @@
 "npm:@ikigai-digital/lightspeed" = "latest"
 sops = "latest"
 age = "latest"
-# gh reads the operator's token on the host and presents the placeholder in the
-# sandbox. In a sandbox the image ships its own gh behind a wrapper, which wins
-# on PATH, so a shim from this file cannot bypass the proxy.
-"github:cli/cli" = "latest"
-# Used by the proxy tasks below.
-"github:jqlang/jq" = "latest"
-# The credential proxy itself. One instance on the host, shared by every sandbox.
-"github:paradigmxyz/iron-proxy" = "latest"
+# The credential proxy itself. One instance on the host, shared by every
+# sandbox. Pinned: this binary holds the token, so it moves when someone decides
+# it moves. gh and jq come from the global manifest, which spends a postinstall
+# on each, so declaring them again here would install a second copy with the
+# wrong one winning. In a sandbox, gh comes from the image.
+"github:paradigmxyz/iron-proxy" = "0.61.0"
 # Backend providers. mise installs these only when a config declares them, and
 # without them the pipx: and go: entries below fail to resolve inside the
 # sandbox even though both are present.
@@ -22,23 +20,35 @@ uv = "latest"
 "go:github.com/fzipp/gocyclo/cmd/gocyclo" = "latest"
 
 [tasks."proxy:ca"]
-description = "Generate the proxy CA the sandbox trusts, once"
+description = "Generate the proxy CA and placeholder this machine uses, once"
 run = """
 #!/usr/bin/env bash
 set -euo pipefail
-ca="$(jq -r '.proxy.caCert' config/pi/agent/extensions/sandbox/config.json)"
+config=config/pi/agent/extensions/sandbox/config.json
+ca="$(jq -r '.proxy.caCert' "$config")"
 ca="${ca/#~/$HOME}"
+placeholder="$(jq -r '.proxy.placeholderFile' "$config")"
+placeholder="${placeholder/#~/$HOME}"
 dir="$(dirname "$ca")"
-if [ -f "$ca" ] && [ -f "$dir/ca.key" ]; then
-	printf 'CA already present: %s\n' "$ca"
-	exit 0
-fi
 mkdir -p "$dir"
 chmod 700 "$dir"
-# rsa4096 rather than ed25519: the minted leaf chains must verify under every
-# client that ends up in a sandbox, and older LibreSSL builds reject ed25519.
-iron-proxy generate-ca -outdir "$dir" -name 'pi sandbox proxy CA'
-chmod 600 "$dir/ca.key"
+if [ -f "$ca" ] && [ -f "$dir/ca.key" ]; then
+	printf 'CA already present: %s\n' "$ca"
+else
+	# rsa4096 rather than ed25519: the minted leaf chains must verify under every
+	# client that ends up in a sandbox, and older LibreSSL builds reject ed25519.
+	iron-proxy generate-ca -outdir "$dir" -name 'pi sandbox proxy CA'
+	chmod 600 "$dir/ca.key"
+fi
+# Generated here rather than committed, so the repository never carries a value
+# any proxy would accept. Delete the file and re-run this to rotate it.
+if [ -s "$placeholder" ]; then
+	printf 'placeholder already present: %s\n' "$placeholder"
+else
+	token="$(LC_ALL=C tr -dc 'a-f0-9' </dev/urandom | head -c 32 || true)"
+	(umask 077; printf 'pi-sbx-%s\n' "$token" >"$placeholder")
+	printf 'wrote %s\n' "$placeholder"
+fi
 """
 
 [tasks."proxy:start"]
@@ -48,20 +58,20 @@ run = """
 #!/usr/bin/env bash
 set -euo pipefail
 config=config/pi/agent/extensions/sandbox/config.json
-placeholder="$(jq -r '.proxy.placeholder // ""' "$config")"
 url="$(jq -r '.proxy.url // ""' "$config")"
 ca="$(jq -r '.proxy.caCert // ""' "$config")"
-if [ -z "$placeholder" ] || [ -z "$url" ] || [ -z "$ca" ]; then
-	echo "$config needs proxy.url, proxy.caCert and proxy.placeholder" >&2
+placeholderFile="$(jq -r '.proxy.placeholderFile // ""' "$config")"
+if [ -z "$url" ] || [ -z "$ca" ] || [ -z "$placeholderFile" ]; then
+	echo "$config needs proxy.url, proxy.caCert and proxy.placeholderFile" >&2
 	exit 1
 fi
 ca="${ca/#~/$HOME}"
-# The placeholder the sandbox sends and the placeholder the policy swaps must be
-# one string, or every request through the proxy carries a token nothing knows.
-if ! grep -qF 'proxy_value: "'"$placeholder"'"' config/iron-proxy/proxy.yaml; then
-	echo "$config and config/iron-proxy/proxy.yaml disagree on the placeholder" >&2
+placeholderFile="${placeholderFile/#~/$HOME}"
+if [ ! -s "$placeholderFile" ]; then
+	echo "no placeholder at $placeholderFile; run mise run proxy:ca" >&2
 	exit 1
 fi
+placeholder="$(cat "$placeholderFile")"
 port="$(printf '%s' "$url" | sed -E 's#^[a-z]+://[^:/]+:([0-9]+).*$#\\1#')"
 case "$port" in
 '' | *[!0-9]*)
@@ -71,10 +81,26 @@ case "$port" in
 esac
 dir="$(dirname "$ca")"
 pidfile="$dir/proxy.pid"
-if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
-	printf 'already running: pid %s, port %s\n' "$(cat "$pidfile")" "$port"
-	exit 0
+fingerprint="$dir/ca.sha"
+rendered="$dir/proxy.yaml"
+ca_sum="$(cat "$ca" "$placeholderFile" | shasum -a 256 | cut -d' ' -f1)"
+is_proxy() { ps -p "$1" -o command= 2>/dev/null | grep -q 'iron-proxy'; }
+if [ -f "$pidfile" ] && is_proxy "$(cat "$pidfile")"; then
+	# A CA that was regenerated under a running proxy leaves it minting from the
+	# old key, and every sandbox that mounts the new certificate fails TLS.
+	if [ -f "$fingerprint" ] && [ "$(cat "$fingerprint")" = "$ca_sum" ]; then
+		printf 'already running: pid %s, port %s\n' "$(cat "$pidfile")" "$port"
+		exit 0
+	fi
+	echo 'the CA or placeholder changed since this proxy started, restarting it' >&2
+	kill -TERM "$(cat "$pidfile")" 2>/dev/null || true
+	sleep 1
+	rm -f "$pidfile"
 fi
+rm -f "$pidfile"
+# iron-proxy reads the placeholder from its config and has no environment
+# override for it, so the policy is rendered here from the committed one.
+(umask 077; sed "s|__PLACEHOLDER__|$placeholder|" config/iron-proxy/proxy.yaml >"$rendered")
 # The token lives in this shell variable and in the proxy's environment, nowhere
 # else. It is never written to a file, passed as an argument or logged.
 token="$(gh auth token 2>/dev/null || true)"
@@ -83,32 +109,40 @@ if [ -z "$token" ]; then
 	exit 1
 fi
 # Appended, never truncated: the log is the only record of what the proxy saw.
+# Kept to one rotation, because it holds every path the sandboxes asked for.
 log="$dir/proxy.log"
+if [ -f "$log" ] && [ "$(wc -c <"$log")" -gt 1048576 ]; then
+	mv -f "$log" "$log.1"
+fi
 [ -f "$log" ] || install -m 600 /dev/null "$log"
 # Loopback, because the podman VM reaches host.containers.internal through a
 # forwarder that dials 127.0.0.1 on this host. A wildcard bind would also hand a
 # credential injector to everything on the LAN.
-(
-	IRON_GITHUB_TOKEN="$token" \
-	IRON_TLS_CA_CERT="$ca" \
-	IRON_TLS_CA_KEY="$dir/ca.key" \
-	IRON_PROXY_TUNNEL_LISTEN="127.0.0.1:$port" \
-		nohup iron-proxy -config config/iron-proxy/proxy.yaml >>"$log" 2>&1 &
-	printf '%s' "$!" >"$pidfile"
-)
-pid="$(cat "$pidfile")"
+IRON_GITHUB_TOKEN="$token" \
+IRON_TLS_CA_CERT="$ca" \
+IRON_TLS_CA_KEY="$dir/ca.key" \
+IRON_PROXY_TUNNEL_LISTEN="127.0.0.1:$port" \
+	nohup iron-proxy -config "$rendered" >>"$log" 2>&1 &
+pid="$!"
+# The pidfile is written only once this pid owns the listening socket. An
+# answered port is not enough: a second start would find the first proxy's port
+# open and record a pid that had already died on the bind.
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
 	kill -0 "$pid" 2>/dev/null || break
-	if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+	if lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | grep -qx "$pid"; then
+		printf '%s' "$pid" >"$pidfile"
+		printf '%s\n' "$ca_sum" >"$fingerprint"
 		printf 'listening: pid %s, port %s\n' "$pid" "$port"
 		exit 0
 	fi
 	sleep 0.5
 done
 if kill -0 "$pid" 2>/dev/null; then
-	echo "proxy is alive but never answered on port $port" >&2
+	echo "pid $pid is alive but does not own port $port; killing it" >&2
+	kill -TERM "$pid" 2>/dev/null || true
 else
-	echo "the proxy exited; a stale pidfile is all that is left (pid $pid)" >&2
+	holders="$(lsof -nP -iTCP:"$port" -sTCP:LISTEN -t 2>/dev/null | tr '\n' ' ')"
+	echo "the proxy exited; port $port is held by pid(s) ${holders:-nobody}" >&2
 fi
 tail -5 "$log" >&2
 exit 1
@@ -126,6 +160,13 @@ if [ ! -f "$pidfile" ]; then
 	exit 0
 fi
 pid="$(cat "$pidfile")"
+# The pidfile outlives a reboot, and pids get reused. Signalling a stranger
+# because a stale file names its number is worse than doing nothing.
+if ! ps -p "$pid" -o command= 2>/dev/null | grep -q 'iron-proxy'; then
+	echo "pid $pid is not the proxy any more, removing the stale pidfile" >&2
+	rm -f "$pidfile"
+	exit 0
+fi
 if kill -0 "$pid" 2>/dev/null; then
 	kill -TERM "$pid"
 	for _ in 1 2 3 4 5 6 7 8 9 10; do

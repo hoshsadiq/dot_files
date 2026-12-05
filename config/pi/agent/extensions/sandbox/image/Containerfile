@@ -37,9 +37,9 @@ RUN case "$(uname -m)" in \
 RUN printf '%s\n' \
 	'#!/bin/sh' \
 	'set -eu' \
-	': "${PI_PROXY_URL:?gh needs the sandbox credential proxy, which is not configured}"' \
-	': "${PI_PROXY_CA:?gh needs the sandbox credential proxy CA, which is not configured}"' \
-	'HTTPS_PROXY="$PI_PROXY_URL" SSL_CERT_FILE="$PI_PROXY_CA" exec /usr/bin/gh "$@"' \
+	': "${SANDBOX_PROXY_URL:?gh needs the sandbox credential proxy, which is not configured}"' \
+	': "${SANDBOX_PROXY_CA:?gh needs the sandbox credential proxy CA, which is not configured}"' \
+	'HTTPS_PROXY="$SANDBOX_PROXY_URL" SSL_CERT_FILE="$SANDBOX_PROXY_CA" exec /usr/bin/gh "$@"' \
 	> /usr/local/bin/gh \
 	&& chmod 0755 /usr/local/bin/gh
 

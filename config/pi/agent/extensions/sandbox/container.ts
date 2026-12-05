@@ -21,7 +21,8 @@ export interface ProxySettings {
 	url: string;
 	/** The proxy CA, mounted read-only so the container can verify minted certs. */
 	caCert: string;
-	placeholder: string;
+	/** Generated per machine by `mise run proxy:ca`, so the repo carries no real one. */
+	placeholderFile: string;
 }
 
 export interface ProxySetup {
@@ -78,6 +79,9 @@ const SECRETS = [
 	".config/gh",
 	".config/gcloud",
 	".config/containers",
+	// The proxy CA key, not its certificate: the sandbox is handed ca.crt, and
+	// anything that can mint certificates this proxy's clients trust must stay out.
+	".config/iron-proxy/ca.key",
 	".config/sops",
 	".docker",
 	".netrc",
@@ -137,15 +141,15 @@ function mountsOf(config: Record<string, unknown>, key: keyof SandboxSettings["m
 
 function proxyOf(defaults: Record<string, unknown>): ProxySettings | undefined {
 	const proxy = defaults.proxy;
-	if (proxy === undefined) return undefined;
-	const { url, caCert, placeholder } = (proxy ?? {}) as Record<string, unknown>;
-	if (typeof url !== "string" || typeof caCert !== "string" || typeof placeholder !== "string") {
-		throw new SandboxUnavailableError("sandbox config needs proxy.url, proxy.caCert and proxy.placeholder");
+	if (proxy === undefined || proxy === null) return undefined;
+	const { url, caCert, placeholderFile } = (proxy ?? {}) as Record<string, unknown>;
+	if (typeof url !== "string" || typeof caCert !== "string" || typeof placeholderFile !== "string") {
+		throw new SandboxUnavailableError("sandbox config needs proxy.url, proxy.caCert and proxy.placeholderFile");
 	}
-	if (!url || !caCert || !placeholder) {
-		throw new SandboxUnavailableError("sandbox config has an empty proxy.url, proxy.caCert or proxy.placeholder");
+	if (!url || !caCert || !placeholderFile) {
+		throw new SandboxUnavailableError("sandbox config has an empty proxy.url, proxy.caCert or proxy.placeholderFile");
 	}
-	return { url, caCert, placeholder };
+	return { url, caCert, placeholderFile };
 }
 
 function readOverride(workspace: string, projectTrusted: boolean): Record<string, unknown> {
@@ -323,14 +327,23 @@ export function resolveProxy(settings: SandboxSettings): ProxySetup {
 		const reason = warnings[0] ?? `${proxy.caCert} does not exist on this host`;
 		return { env: {}, warning: `${reason}, so git and gh have no credential path` };
 	}
+	const placeholderPath = resolve(proxy.placeholderFile.replace(/^~(?=\/|$)/, homedir()));
+	const placeholder = existsSync(placeholderPath) ? readFileSync(placeholderPath, "utf8").trim() : "";
+	if (!placeholder) {
+		return {
+			env: {},
+			warning: `${proxy.placeholderFile} is missing, so git and gh have no credential path. Run mise run proxy:ca`,
+		};
+	}
 	return {
 		env: {
-			GH_TOKEN: proxy.placeholder,
+			GH_TOKEN: placeholder,
 			// Read by the gh wrapper in the image. gh takes its proxy from the
 			// environment only, so this is the one tool that cannot be scoped by
 			// url, and the wrapper is what keeps the scope to gh's own process.
-			PI_PROXY_URL: proxy.url,
-			PI_PROXY_CA: mount.destination,
+			// Deliberately outside the PI_ prefix, which the tool call may set.
+			SANDBOX_PROXY_URL: proxy.url,
+			SANDBOX_PROXY_CA: mount.destination,
 			// An empty value resets the helper list, so gh alone answers for
 			// github.com however the mounted gitconfig is configured.
 			GIT_CONFIG_COUNT: "4",
@@ -468,6 +481,29 @@ export async function containerHasMount(name: string, destination: string): Prom
 	const result = await podman(["container", "inspect", "--format", "{{range .Mounts}}{{.Destination}}\n{{end}}", name]);
 	if (result.code !== 0) return false;
 	return result.stdout.split("\n").some((line) => line.trim() === destination);
+}
+
+/**
+ * Whether gh resolves to the image wrapper. A container from an older image has
+ * a gh that dials out directly, and one that will send the placeholder to
+ * GitHub, so the credential path is withheld rather than half offered.
+ */
+export async function ghIsWrapped(name: string): Promise<boolean> {
+	const result = await podman(["exec", name, "sh", "-c", "command -v gh"]);
+	return result.code === 0 && result.stdout.trim() === "/usr/local/bin/gh";
+}
+
+/**
+ * Why this container cannot use the proxy, or nothing. Both facts come from
+ * outside the config: a reused container keeps the mounts and the image it was
+ * created with, so the host's view of the proxy says nothing about the
+ * container's ability to reach it.
+ */
+export async function proxyObstacle(names: SandboxNames, proxy: ProxySetup): Promise<string | undefined> {
+	if (!proxy.mount) return undefined;
+	if (!(await containerHasMount(names.container, proxy.mount.destination))) return "predates the proxy CA mount";
+	if (!(await ghIsWrapped(names.container))) return "has no gh wrapper, so gh would bypass the proxy";
+	return undefined;
 }
 
 export async function createContainer(

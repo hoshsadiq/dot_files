@@ -184,8 +184,8 @@ Per bash call, not per container:
 | Variable | Value |
 | --- | --- |
 | `GH_TOKEN` | the placeholder |
-| `PI_PROXY_URL` | `http://host.containers.internal:8899`, read by the gh wrapper |
-| `PI_PROXY_CA` | the proxy CA inside the container, read by the gh wrapper |
+| `SANDBOX_PROXY_URL` | `http://host.containers.internal:8899`, read by the gh wrapper |
+| `SANDBOX_PROXY_CA` | the proxy CA inside the container, read by the gh wrapper |
 | `GIT_CONFIG_*` | `credential.https://github.com.helper` set to `!gh auth git-credential`, plus `http.https://github.com.proxy` and `http.https://github.com.sslCAInfo` |
 
 There is no `HTTPS_PROXY` and no `SSL_CERT_FILE`. Both are url-scoped to
@@ -211,22 +211,48 @@ Provisioning is the one step a dead proxy must not break. It also means the
 values are recomputed per command from one resolution at session start, so a CA
 created later needs a restart to take effect.
 
-Nothing is emitted unless the CA resolves to a mountable file, and the container
-is then checked for that mount. A container created before the CA existed keeps
-its old mounts, so it gets a warning that names the fix instead of a
-`SSL_CERT_FILE` pointing at nothing. Half a proxy is worse than none.
+Nothing is emitted unless the CA resolves to a mountable file, and the running
+container is then checked for two things: that mount, and a `gh` that resolves to
+`/usr/local/bin/gh`. A container older than the mount or the image keeps both of
+its old facts, so it gets a warning naming the rebuild and the removal instead of
+a `SSL_CERT_FILE` pointing at nothing or a `gh` that dials out. Half a proxy is
+worse than none.
 
-`gh` ships in the image rather than arriving from a repo's `mise.toml`, so git
-finds its credential helper in every sandbox, including a scratch checkout that
-declares no tools.
+`gh` ships in the image, so git finds its credential helper in a scratch checkout
+that declares no tools. A repo that declares gh in its own `mise.toml` gets a
+shim the wrapper still beats, because `/usr/local/bin` leads `PATH`.
+
+### What a sandbox can do to the operator's GitHub account
+
+This is the part to read before trusting the setup. A sandbox holds the
+operator's full GitHub authority for `github.com` and `api.github.com`. Not read
+access to a repository, not a subset of it: whatever `gh auth token` returns, up
+to creating repositories and adding deploy keys. Any sandbox on this machine can
+use it without asking anything to be registered, because one proxy serves them
+all and the placeholder is the whole of the credential.
+
+Three things bound that, and none of them is a scope.
+
+- The placeholder works only against the proxy on this machine. Published or
+  copied anywhere else, it reaches nothing, because no other proxy knows it.
+- Rotating it is one step. Delete `~/.config/iron-proxy/placeholder`, run
+  `mise run proxy:start`, and every sandbox loses the credential path at once.
+- The placeholder is not in the repository. `mise run proxy:ca` generates it on
+  this machine, and the committed policy carries `__PLACEHOLDER__` where it goes.
+
+A fine-grained token, scoped to the repositories agents actually need, would
+replace this with a deliberately small authority. That is the follow-up. Until
+then the statement above is the accurate one, and no part of this design narrows
+it.
 
 ### The placeholder is shared
 
-One placeholder for the service, not one per container. Any sandbox can use it,
-for `github.com` and `api.github.com` and nowhere else, because the allowlist
-denies everything else and nothing else in the sandbox is proxied at all. It is a
-bearer secret in the weak sense. It is worthless outside the proxy, it reaches
-no other host, and rotating it means editing two files and restarting the proxy.
+One placeholder for the service, not one per container, generated once per
+machine. Any sandbox can use it, for `github.com` and `api.github.com` and
+nowhere else, because the allowlist denies everything else and nothing else in
+the sandbox is proxied at all. It is a bearer secret in the weak sense. It is
+worthless outside the proxy, it reaches no other host, and rotating it means
+deleting one file and restarting the proxy.
 
 ### Substitution, not synthesis
 
@@ -241,10 +267,9 @@ token never enters cleartext.
 
 `require` is deliberately off, for one reason. git asks github.com who it is with
 no Authorization header at all, and a `require` rejection would answer GitHub's
-401 challenge with a 403 that git cannot recover from. The other half of
-`require` is a secret that cannot be read: without it, such a request is
-forwarded with the placeholder and GitHub answers 401, which is only reachable
-when `proxy:start` was handed no token. That task refuses to start without one.
+401 challenge with a 403 that git cannot recover from. A request with no
+placeholder is therefore forwarded untouched, not filled in: substitution only
+replaces a value the client actually sent.
 
 ### The real token
 
@@ -271,7 +296,15 @@ refuses to go direct, and nothing on the host is consulted at any point.
 
 SSH remotes. A remote of the form `git@github.com:owner/repo` uses ssh, which the
 proxy refuses as a non-HTTP protocol, and the container holds no key. HTTPS
-remotes only.
+remotes only. An `insteadOf` rule rewriting github.com to ssh would leave the
+credential path unused, though the sandbox only reads the host's top-level
+gitconfig, whose include of the dotfiles repo does not resolve inside it.
+
+`gh` subcommands that leave the API host. `gh release download` and
+`gh run download` reach `objects.githubusercontent.com`, archive downloads
+redirect to `codeload.github.com`, and gists live on `gist.github.com`. All of
+them are refused, because the allowlist is two hosts and refusing is the safe
+direction.
 
 Egress. This is a credential path, not a boundary. A sandbox reaches any host it
 wants, directly, and that is deliberate: the proxy exists to keep the token off
@@ -301,7 +334,7 @@ Build the image once before the first session, otherwise bash refuses because
 - `mise run sandbox:build` builds the image named in `config.json`
 - `mise run sandbox:stats` shows memory, cpu and pids per sandbox container
 - `mise run sandbox:prune` removes exited containers and dangling sandbox volumes
-- `mise run proxy:ca` generates the proxy CA the sandbox trusts, once
+- `mise run proxy:ca` generates the CA and the placeholder this machine uses, once
 - `mise run proxy:start` starts the shared proxy, or reports it already running
 - `mise run proxy:stop` stops it, which leaves every sandbox without remote git
 - `mise run proxy:status` reports its pid and url

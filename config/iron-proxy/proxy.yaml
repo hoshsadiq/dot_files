@@ -51,7 +51,9 @@ transforms:
             type: env
             var: IRON_GITHUB_TOKEN
           replace:
-            proxy_value: "pi-sbx-github-placeholder"
+            # __PLACEHOLDER__ becomes this machine's generated value when proxy:start
+            # renders this file beside the CA.
+            proxy_value: "__PLACEHOLDER__"
             match_headers: ["Authorization"]
           rules:
             - host: "github.com"
