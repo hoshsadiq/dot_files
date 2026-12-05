@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#MISE description="Report whether the host proxy is up"
+
+set -Eeuo pipefail
+
+CONFIG="${MISE_PROJECT_ROOT:-$PWD}/config/pi/agent/extensions/sandbox/config.json"
+
+main() {
+	local url ca pidfile pid
+	url="$(jq -r '.proxy.url' "$CONFIG")"
+	ca="$(jq -r '.proxy.caCert' "$CONFIG")"
+	pidfile="$(dirname "${ca/#~/$HOME}")/proxy.pid"
+	pid="$(cat "$pidfile" 2>/dev/null || true)"
+	if [ -n "$pid" ] && [ "$(ps -p "$pid" -o comm= 2>/dev/null)" = "iron-proxy" ]; then
+		printf 'running: pid %s, %s\n' "$pid" "$url"
+		return 0
+	fi
+	printf 'not running: %s\n' "$url"
+	return 1
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi

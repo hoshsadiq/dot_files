@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#MISE description="Generate the proxy CA this machine uses, once"
+
+set -Eeuo pipefail
+
+CONFIG="${MISE_PROJECT_ROOT:-$PWD}/config/pi/agent/extensions/sandbox/config.json"
+
+ca_path() {
+	local path
+	path="$(jq -r '.proxy.caCert' "$CONFIG")"
+	printf '%s' "${path/#~/$HOME}"
+}
+
+main() {
+	local ca dir
+	ca="$(ca_path)"
+	dir="$(dirname "$ca")"
+	if [ -f "$ca" ] && [ -f "$dir/ca.key" ]; then
+		printf 'CA already present: %s\n' "$ca"
+		return 0
+	fi
+	install -d -m 700 "$dir"
+	iron-proxy generate-ca -outdir "$dir" -name 'pi sandbox proxy CA'
+	chmod 600 "$dir/ca.key"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi

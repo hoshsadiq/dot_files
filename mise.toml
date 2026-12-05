@@ -2,6 +2,7 @@
 "npm:@ikigai-digital/lightspeed" = "latest"
 sops = "latest"
 age = "latest"
+"github:paradigmxyz/iron-proxy" = "0.61.0"
 # Backend providers. mise installs these only when a config declares them, and
 # without them the pipx: and go: entries below fail to resolve inside the
 # sandbox even though both are present.

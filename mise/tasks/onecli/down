@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Stop the OneCLI stack, keeping its database"
+
+set -Eeuo pipefail
+
+DIR="${MISE_PROJECT_ROOT:-$PWD}/compose/onecli"
+
+main() {
+	(cd "$DIR" && docker compose down "$@")
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi

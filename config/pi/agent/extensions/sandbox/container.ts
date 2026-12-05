@@ -13,6 +13,19 @@ export interface SandboxSettings {
 	pidsLimit: number;
 	volumes: { cache: string; mise: string; modules: string };
 	mounts: { readOnly: string[]; repoReadOnly: string[]; credentials: string[] };
+	proxy?: ProxySettings;
+}
+
+/** gh refuses to start without a token; the proxy overwrites whatever it sends. */
+export interface ProxySettings {
+	url: string;
+	caCert: string;
+}
+
+export interface ProxySetup {
+	url?: string;
+	mount?: Mount;
+	warning?: string;
 }
 
 export interface SandboxNames {
@@ -63,6 +76,18 @@ const SECRETS = [
 	".config/gh",
 	".config/gcloud",
 	".config/containers",
+	// The proxy CA key, not its certificate: the sandbox is handed ca.crt, and
+	// anything that can mint certificates this proxy's clients trust must stay out.
+	".config/iron-proxy/ca.key",
+	// The log records the paths other sandboxes asked for, and rotation numbers it.
+	".config/iron-proxy/proxy.log*",
+	".config/iron-proxy/policy.sha",
+	// Credential stores for the CLIs the proxy serves.
+	".config/argocd",
+	".config/gcx",
+	".config/.jira",
+	".config/glab-cli",
+	".config/rclone",
 	".config/sops",
 	".docker",
 	".netrc",
@@ -120,6 +145,16 @@ function mountsOf(config: Record<string, unknown>, key: keyof SandboxSettings["m
 	return Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
 }
 
+function proxyOf(defaults: Record<string, unknown>): ProxySettings | undefined {
+	const proxy = defaults.proxy;
+	if (proxy === undefined || proxy === null) return undefined;
+	const { url, caCert } = (proxy ?? {}) as Record<string, unknown>;
+	if (typeof url !== "string" || typeof caCert !== "string" || !url || !caCert) {
+		throw new SandboxUnavailableError("sandbox config needs proxy.url and proxy.caCert");
+	}
+	return { url, caCert };
+}
+
 function readOverride(workspace: string, projectTrusted: boolean): Record<string, unknown> {
 	return projectTrusted ? (readJson(join(workspace, ".pi", "sandbox.json")) ?? {}) : {};
 }
@@ -146,6 +181,7 @@ function buildSettings(defaults: Record<string, unknown>, override: Record<strin
 			// Credentials are never a default. Only a trusted repo may ask, by name.
 			credentials: mountsOf(override, "credentials"),
 		},
+		proxy: proxyOf(defaults),
 	};
 }
 
@@ -201,10 +237,12 @@ function containerDestination(absolute: string): string {
 	return isUnder(absolute, home) ? join(CONTAINER_HOME, absolute.slice(home.length)) : join(CONTAINER_HOME, absolute);
 }
 
-function deniedRoots(): Array<{ label: string; roots: string[] }> {
+/** A trailing star matches by prefix, for files whose name carries a number. */
+function deniedRoots(): Array<{ label: string; roots: string[]; prefix: boolean }> {
 	return [...SECRETS, ...HOST_CACHES].map((label) => {
-		const denied = join(homedir(), label);
-		return { label, roots: [denied, hostPath(denied) ?? denied] };
+		const prefix = label.endsWith("*");
+		const denied = join(homedir(), prefix ? label.slice(0, -1) : label);
+		return { label, roots: [denied, hostPath(denied) ?? denied], prefix };
 	});
 }
 
@@ -213,8 +251,9 @@ function deniedRoots(): Array<{ label: string; roots: string[] }> {
  * case is the one that matters: mounting `~` would hand over every secret below.
  */
 function refusalReason(configured: string, resolved: string): string | undefined {
-	for (const { label, roots } of deniedRoots()) {
-		if (roots.some((root) => isUnder(configured, root) || isUnder(resolved, root))) {
+	for (const { label, roots, prefix } of deniedRoots()) {
+		const hit = (path: string, root: string) => (prefix ? path.startsWith(root) : isUnder(path, root));
+		if (roots.some((root) => hit(configured, root) || hit(resolved, root))) {
 			return `refused: ${label} is never mounted into the sandbox`;
 		}
 		if (roots.some((root) => isUnder(root, resolved))) {
@@ -269,6 +308,29 @@ export function resolveReadOnlyMounts(
 		mounts.push({ source: resolved, destination: containerDestination(absolute) });
 	}
 	return { mounts, warnings };
+}
+
+/**
+ * The environment that puts one sandboxed command in front of the proxy.
+ *
+ * It routes github.com and nothing else: git gets a url-scoped proxy, and gh
+ * gets the variables its wrapper reads. Everything else in the sandbox keeps
+ * its own direct egress, so a stale allowlist entry can never look like a
+ * network outage to a toolchain.
+ *
+ * Nothing is emitted unless the CA resolves to a mountable file, because a
+ * proxy without a trusted CA fails every request it is handed.
+ */
+export function resolveProxy(settings: SandboxSettings): ProxySetup {
+	const proxy = settings.proxy;
+	if (!proxy) return {};
+	const { mounts, warnings } = resolveReadOnlyMounts([{ path: proxy.caCert, required: false }]);
+	const mount = mounts[0];
+	if (!mount) {
+		const reason = warnings[0] ?? `${proxy.caCert} does not exist on this host`;
+		return { warning: `${reason}, so git and gh have no credential path` };
+	}
+	return { url: proxy.url, mount };
 }
 
 function logLines(names: SandboxNames, lines: string[]): void {
@@ -338,7 +400,7 @@ function firstLine(text: string): string {
 	return line ? (line.length > 160 ? `${line.slice(0, 157)}...` : line) : "no output";
 }
 
-function containerEnvironment(names: SandboxNames, settings: SandboxSettings): string[] {
+function containerEnvironment(names: SandboxNames, settings: SandboxSettings, proxy?: ProxySetup): string[] {
 	const cpus = String(settings.cpus);
 	const env: Record<string, string> = {
 		HOME: CONTAINER_HOME,
@@ -351,8 +413,10 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings): s
 		// on demand would drill the operator's whole toolset into every repo volume.
 		MISE_AUTO_INSTALL: "false",
 		// mise installs the workspace tools at container start, but a bare
-		// `go build` only finds them when the shim directory leads PATH.
-		PATH: `/mise/data/shims:${CONTAINER_HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin`,
+		// `go build` only finds them when the shim directory leads PATH. It sits
+		// behind /usr/local/bin so the gh wrapper there wins over a mise gh that a
+		// repo happens to declare, which would otherwise dial out unproxied.
+		PATH: `/usr/local/bin:/mise/data/shims:${CONTAINER_HOME}/.local/bin:/usr/bin:/bin`,
 		GOCACHE: "/cache/go-build",
 		GOMODCACHE: "/cache/go-mod",
 		npm_config_cache: "/cache/npm",
@@ -362,7 +426,28 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings): s
 		// Go reads guest vCPUs, so the limit comes from the container's cpu count.
 		GOMAXPROCS: cpus,
 		GOFLAGS: `-p=${cpus}`,
+		// Each of these is a flag that stops a CLI refusing to start. The proxy
+		// replaces or re-signs whatever the client sends, so none is a credential.
+		GH_TOKEN: "injected-by-proxy",
+		GITLAB_TOKEN: "injected-by-proxy",
+		JIRA_API_TOKEN: "injected-by-proxy",
+		ARGOCD_AUTH_TOKEN: "injected-by-proxy",
+		AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
+		AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 	};
+	// The proxy is container wide, so every https client needs it and every one
+	// of them has to trust the certificate it mints. These are the names the
+	// common clients read; a client none of them covers fails closed.
+	if (proxy?.mount) {
+		Object.assign(env, {
+			HTTPS_PROXY: proxy.url,
+			SSL_CERT_FILE: proxy.mount.destination,
+			CURL_CA_BUNDLE: proxy.mount.destination,
+			REQUESTS_CA_BUNDLE: proxy.mount.destination,
+			NODE_EXTRA_CA_CERTS: proxy.mount.destination,
+			GIT_SSL_CAINFO: proxy.mount.destination,
+		});
+	}
 	return Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]);
 }
 
@@ -381,13 +466,35 @@ async function containerStatus(name: string): Promise<string> {
 	return state.stdout.trim();
 }
 
-export async function createContainer(names: SandboxNames, settings: SandboxSettings): Promise<string[]> {
+/**
+ * Whether an existing container already carries a mount. A container created
+ * before the CA existed keeps its old mounts, so the env that names that CA has
+ * to be withheld rather than handed to a command that cannot use it.
+ */
+export async function containerHasMount(name: string, destination: string): Promise<boolean> {
+	const result = await podman(["container", "inspect", "--format", "{{range .Mounts}}{{.Destination}}\n{{end}}", name]);
+	if (result.code !== 0) return false;
+	return result.stdout.split("\n").some((line) => line.trim() === destination);
+}
+
+export async function proxyObstacle(names: SandboxNames, proxy: ProxySetup): Promise<string | undefined> {
+	if (!proxy.mount) return undefined;
+	if (!(await containerHasMount(names.container, proxy.mount.destination))) return "predates the proxy CA mount";
+	return undefined;
+}
+
+export async function createContainer(
+	names: SandboxNames,
+	settings: SandboxSettings,
+	proxy?: ProxySetup,
+): Promise<string[]> {
 	const entries = [
 		...settings.mounts.readOnly.map((path) => ({ path, required: false })),
 		...settings.mounts.repoReadOnly.map((path) => ({ path, required: true })),
 		...settings.mounts.credentials.map((path) => ({ path, required: true, credential: true })),
 	];
 	const { mounts, warnings } = resolveReadOnlyMounts(entries);
+	if (proxy?.mount) mounts.push(proxy.mount);
 	logLines(names, warnings);
 	mkdirSync(names.scratchDir, { recursive: true, mode: 0o700 });
 	const args = [
@@ -436,7 +543,7 @@ export async function createContainer(names: SandboxNames, settings: SandboxSett
 	const gitDir = gitCommonDir(names.workspace);
 	if (gitDir) args.push("--volume", `${gitDir}:${gitDir}:rw,z`);
 	for (const mount of mounts) args.push("--volume", `${mount.source}:${mount.destination}:ro,z`);
-	args.push(...containerEnvironment(names, settings));
+	args.push(...containerEnvironment(names, settings, proxy));
 	args.push(settings.image, "sleep", "infinity");
 	const result = await podman(args, 5 * 60 * 1000);
 	if (result.code !== 0) {
@@ -539,10 +646,14 @@ async function runMiseInstall(names: SandboxNames): Promise<string[]> {
  * already running for this repo is reused. The lock covers creation too, so two
  * sessions starting together cannot race on one container name.
  */
-export async function ensureSandbox(names: SandboxNames, settings: SandboxSettings): Promise<string[]> {
+export async function ensureSandbox(
+	names: SandboxNames,
+	settings: SandboxSettings,
+	proxy?: ProxySetup,
+): Promise<string[]> {
 	return withRepoLock(names.lockFile, async () => {
 		let warnings: string[] = [];
-		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings);
+		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings, proxy);
 		if (!(await containerRunning(names.container))) {
 			const result = await podman(["start", names.container], 2 * 60 * 1000);
 			if (result.code !== 0) {
@@ -597,10 +708,6 @@ async function classifyExit(
 	return { exitCode: code ?? KILLED_EXIT };
 }
 
-/**
- * The only bash backend: every command is a `podman exec`. A container that is
- * not running is an error, never a reason to fall back to the host.
- */
 export function createSandboxBashOperations(names: SandboxNames): BashOperations {
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {

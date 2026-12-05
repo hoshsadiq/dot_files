@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+#MISE description="Show the OneCLI stack and whether its three ports answer"
+
+set -Eeuo pipefail
+
+DIR="${MISE_PROJECT_ROOT:-$PWD}/compose/onecli"
+
+probe() {
+	local name="$1" url="$2" code
+	code="$(curl -sS -o /dev/null -w '%{http_code}' -m 5 "$url" 2>/dev/null || true)"
+	printf '%-10s %s\n' "$name" "${code:-down}"
+}
+
+main() {
+	(cd "$DIR" && docker compose ps)
+	printf '\n'
+	probe dashboard http://127.0.0.1:10254/
+	probe api http://127.0.0.1:10256/v1/health
+	probe gateway http://127.0.0.1:10255/
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi
