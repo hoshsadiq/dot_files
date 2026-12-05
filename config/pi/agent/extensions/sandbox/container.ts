@@ -28,6 +28,8 @@ export interface ProxySettings {
 export interface ProxySetup {
 	env: Record<string, string>;
 	mount?: Mount;
+	/** The git config this container needs, mounted read-only beside the CA. */
+	gitConfig?: string;
 	warning?: string;
 }
 
@@ -350,28 +352,33 @@ export function resolveProxy(settings: SandboxSettings): ProxySetup {
 		};
 	}
 	return {
-		env: {
-			GH_TOKEN: placeholder,
-			// Read by the gh wrapper in the image. gh takes its proxy from the
-			// environment only, so this is the one tool that cannot be scoped by
-			// url, and the wrapper is what keeps the scope to gh's own process.
-			// Deliberately outside the PI_ prefix, which the tool call may set.
-			SANDBOX_PROXY_URL: proxy.url,
-			SANDBOX_PROXY_CA: mount.destination,
-			// An empty value resets the helper list, so gh alone answers for
-			// github.com however the mounted gitconfig is configured.
-			GIT_CONFIG_COUNT: "4",
-			GIT_CONFIG_KEY_0: "credential.helper",
-			GIT_CONFIG_VALUE_0: "",
-			GIT_CONFIG_KEY_1: "credential.https://github.com.helper",
-			GIT_CONFIG_VALUE_1: "!gh auth git-credential",
-			GIT_CONFIG_KEY_2: "http.https://github.com.proxy",
-			GIT_CONFIG_VALUE_2: proxy.url,
-			GIT_CONFIG_KEY_3: "http.https://github.com.sslCAInfo",
-			GIT_CONFIG_VALUE_3: mount.destination,
-		},
+		// The credential itself, because gh reads its proxy from the environment
+		// and nothing else. Every git setting lives in the config file below.
+		env: { GH_TOKEN: placeholder },
 		mount,
+		gitConfig: gitConfigFor(proxy, mount),
 	};
+}
+
+/**
+ * The git settings this container needs, as a config file rather than a pile of
+ * GIT_CONFIG_* variables. It mounts over `~/.config/git/config`, which git reads
+ * after `~/.gitconfig`, so the url-scoped entries here win where both speak.
+ */
+export function gitConfigFor(proxy: ProxySettings, mount: Mount): string {
+	return [
+		"# Written by the pi sandbox extension for this container.",
+		"[credential]",
+		// An empty value resets the helper list, so gh alone answers for github.com
+		// however the host gitconfig is configured.
+		"\thelper =",
+		'[credential "https://github.com"]',
+		"\thelper = !gh auth git-credential",
+		'[http "https://github.com"]',
+		`\tproxy = ${proxy.url}`,
+		`\tsslCAInfo = ${mount.destination}`,
+		"",
+	].join("\n");
 }
 
 function logLines(names: SandboxNames, lines: string[]): void {
@@ -534,6 +541,10 @@ export async function createContainer(
 	if (proxyMount) mounts.push(proxyMount);
 	logLines(names, warnings);
 	mkdirSync(names.scratchDir, { recursive: true, mode: 0o700 });
+	// Written before the container exists and mounted read-only, so git reads a
+	// config file rather than a set of variables nothing can inspect later.
+	const gitConfig = resolveProxy(settings).gitConfig;
+	if (gitConfig) writeFileSync(join(names.scratchDir, "gitconfig"), gitConfig, { mode: 0o644 });
 	const args = [
 		"create",
 		"--name",
@@ -575,6 +586,9 @@ export async function createContainer(
 		"--volume",
 		`${names.scratchDir}:/tmp:rw,z`,
 	];
+	if (gitConfig) {
+		args.push("--volume", `${join(names.scratchDir, "gitconfig")}:${CONTAINER_HOME}/.config/git/config:ro,z`);
+	}
 	// A linked worktree keeps its git metadata outside the workspace, in the
 	// parent repo, so the directory the client would have detached otherwise.
 	const gitDir = gitCommonDir(names.workspace);

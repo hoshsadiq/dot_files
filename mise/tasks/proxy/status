@@ -1,0 +1,12 @@
+#MISE description="Report whether the host proxy is up"
+#!/usr/bin/env bash
+set -euo pipefail
+config=config/pi/agent/extensions/sandbox/config.json
+url="$(jq -r '.proxy.url' "$config")"
+ca="$(jq -r '.proxy.caCert' "$config")"
+pidfile="$(dirname "${ca/#~/$HOME}")/proxy.pid"
+if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+	printf 'running: pid %s, %s\n' "$(cat "$pidfile")" "$url"
+else
+	printf 'not running: %s\n' "$url"
+fi

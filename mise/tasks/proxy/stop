@@ -1,0 +1,27 @@
+#MISE description="Stop the host proxy, which leaves every sandbox without remote git"
+#!/usr/bin/env bash
+set -euo pipefail
+ca="$(jq -r '.proxy.caCert' config/pi/agent/extensions/sandbox/config.json)"
+pidfile="$(dirname "${ca/#~/$HOME}")/proxy.pid"
+if [ ! -f "$pidfile" ]; then
+	echo 'not running'
+	exit 0
+fi
+pid="$(cat "$pidfile")"
+# The pidfile outlives a reboot, and pids get reused. Signalling a stranger
+# because a stale file names its number is worse than doing nothing.
+if [ "$(ps -p "$pid" -o comm= 2>/dev/null)" != "iron-proxy" ]; then
+	echo "pid $pid is not the proxy any more, removing the stale pidfile" >&2
+	rm -f "$pidfile"
+	exit 0
+fi
+if kill -0 "$pid" 2>/dev/null; then
+	kill -TERM "$pid"
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		kill -0 "$pid" 2>/dev/null || break
+		sleep 0.3
+	done
+	kill -0 "$pid" 2>/dev/null && kill -KILL "$pid"
+	printf 'stopped: pid %s\n' "$pid"
+fi
+rm -f "$pidfile"

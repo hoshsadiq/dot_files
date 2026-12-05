@@ -41,24 +41,24 @@ test("no proxy block means no environment at all", () => {
 	assert.deepEqual(resolveProxy({ ...settings, proxy: undefined }), { env: {} });
 });
 
-test("a resolved CA yields only github-scoped settings", (t) => {
+test("a resolved CA yields a gitconfig and nothing but the placeholder in env", (t) => {
 	const ca = tempCa(t);
 	const setup = resolveProxy(withProxy(ca, tempPlaceholder(t)));
 	assert.equal(setup.warning, undefined);
 	assert.equal(setup.mount?.destination.startsWith("/home/dev/"), true);
 
-	const { env } = setup;
-	assert.equal(env.GH_TOKEN, "pi-sbx-abc", "the generated placeholder is read and trimmed");
-	assert.equal(env.SANDBOX_PROXY_CA, setup.mount?.destination);
-	assert.equal(env["GIT_CONFIG_VALUE_2"], "http://host.containers.internal:8899");
-	assert.equal(env.GIT_CONFIG_KEY_2, "http.https://github.com.proxy");
-	assert.equal(env.GIT_CONFIG_KEY_3, "http.https://github.com.sslCAInfo");
-	assert.equal(env.GIT_CONFIG_COUNT, "4");
-	// A global proxy or a global CA would pull every other tool in the sandbox
-	// through the allowlist, which is the reason none of these are set.
-	assert.equal(env.HTTPS_PROXY, undefined);
-	assert.equal(env.SSL_CERT_FILE, undefined);
-	assert.equal(env.GIT_SSL_CAINFO, undefined);
+	assert.deepEqual(setup.env, { GH_TOKEN: "pi-sbx-abc" }, "the placeholder is read and trimmed, and nothing else is exported");
+
+	const config = setup.gitConfig ?? "";
+	assert.match(config, /^\[credential\]\n\thelper =\n/m, "an empty helper resets whatever the host gitconfig set");
+	assert.match(config, /\[credential "https:\/\/github\.com"\]\n\thelper = !gh auth git-credential/);
+	assert.match(config, /\[http "https:\/\/github\.com"\]\n\tproxy = http:\/\/host\.containers\.internal:8899/);
+	assert.match(config, new RegExp(`sslCAInfo = ${setup.mount?.destination.replace(/[/.]/g, "\\$&")}`));
+	// Nothing global, or every other https client in the sandbox would sit behind
+	// the allowlist instead of using its own egress.
+	for (const key of ["HTTPS_PROXY", "SSL_CERT_FILE", "GIT_SSL_CAINFO", "GIT_CONFIG_COUNT", "SANDBOX_PROXY_URL"]) {
+		assert.equal(setup.env[key], undefined, `${key} must not be exported`);
+	}
 });
 
 test("a missing CA withholds the environment rather than half of it", (t) => {
@@ -73,6 +73,7 @@ test("a missing placeholder withholds the environment too", (t) => {
 	const ca = tempCa(t);
 	const setup = resolveProxy(withProxy(ca, join(ca, "..", "no-placeholder")));
 	assert.deepEqual(setup.env, {});
+	assert.equal(setup.gitConfig, undefined, "no config file either, so git stays as it was");
 	assert.match(setup.warning ?? "", /proxy:ca/);
 });
 

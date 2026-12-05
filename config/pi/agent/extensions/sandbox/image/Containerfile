@@ -31,15 +31,20 @@ RUN case "$(uname -m)" in \
 	&& rm /tmp/mise.tar.gz \
 	&& mise --version
 
-# gh takes its proxy from the environment alone, so only a wrapper keeps the
-# proxy scoped to gh's own process. It refuses to run unconfigured rather than
-# dialling out directly, which would send the placeholder to GitHub.
+# gh reads its proxy from the environment and nothing else, so one wrapper keeps
+# the proxy on gh's own process. It takes both values from the sandbox gitconfig,
+# where every other proxy setting already lives, and refuses to run unconfigured
+# rather than dialling out with the placeholder.
 RUN printf '%s\n' \
 	'#!/bin/sh' \
 	'set -eu' \
-	': "${SANDBOX_PROXY_URL:?gh needs the sandbox credential proxy, which is not configured}"' \
-	': "${SANDBOX_PROXY_CA:?gh needs the sandbox credential proxy CA, which is not configured}"' \
-	'HTTPS_PROXY="$SANDBOX_PROXY_URL" SSL_CERT_FILE="$SANDBOX_PROXY_CA" exec /usr/bin/gh "$@"' \
+	'url="$(git config --get http.https://github.com.proxy || true)"' \
+	'ca="$(git config --get http.https://github.com.sslCAInfo || true)"' \
+	'if [ -z "$url" ] || [ -z "$ca" ]; then' \
+	'printf "gh: no credential proxy for this sandbox, refusing to dial out\n" >&2' \
+	'exit 1' \
+	'fi' \
+	'HTTPS_PROXY="$url" SSL_CERT_FILE="$ca" exec /usr/bin/gh "$@"' \
 	> /usr/local/bin/gh \
 	&& chmod 0755 /usr/local/bin/gh
 
@@ -50,7 +55,7 @@ RUN printf '%s\n' \
 # tool the operator has pinned.
 RUN groupadd --gid 1000 dev \
 	&& useradd --uid 1000 --gid 1000 --create-home --home-dir /home/dev --shell /bin/bash dev \
-	&& install -d -o dev -g dev /mise /cache /home/dev/.config/mise \
+	&& install -d -o dev -g dev /mise /cache /home/dev/.config/mise /home/dev/.config/git \
 	&& : > /home/dev/.config/mise/config.toml \
 	&& chown -R dev:dev /home/dev/.config
 

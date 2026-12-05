@@ -180,37 +180,41 @@ It forwards only to `github.com` and `api.github.com`, from
 
 ### What the sandbox gets
 
-Per bash call, not per container:
+One variable per bash call, and one file at container creation:
 
-| Variable | Value |
+| Where | What |
 | --- | --- |
-| `GH_TOKEN` | the placeholder |
-| `SANDBOX_PROXY_URL` | `http://host.containers.internal:8899`, read by the gh wrapper |
-| `SANDBOX_PROXY_CA` | the proxy CA inside the container, read by the gh wrapper |
-| `GIT_CONFIG_*` | `credential.https://github.com.helper` set to `!gh auth git-credential`, plus `http.https://github.com.proxy` and `http.https://github.com.sslCAInfo` |
+| `GH_TOKEN` | the placeholder, because gh and its credential helper read it |
+| `/home/dev/.config/git/config` | mounted read-only from the session scratch directory, holding every proxy setting git needs |
 
-There is no `HTTPS_PROXY` and no `SSL_CERT_FILE`. Both are url-scoped to
-`github.com` instead. A global proxy would put every other https client in the
-sandbox behind the allowlist, so one stale entry would read as a network outage
-for a toolchain. Scoping keeps the blast radius on the credential path.
+The git config holds three things, all scoped to `github.com`:
 
-git reads `http.<url>.proxy` and `http.<url>.sslCAInfo` from the `GIT_CONFIG_*`
-entries above and sends `github.com` through the tunnel. Everything else, in git
-and outside it, keeps its own direct egress and never meets the proxy.
+```
+[credential]                       helper =            # reset whatever the host gitconfig set
+[credential "https://github.com"]   helper = !gh auth git-credential
+[http "https://github.com"]         proxy = http://host.containers.internal:8899
+                                   sslCAInfo = /home/dev/.config/iron-proxy/ca.crt
+```
 
-`gh` takes its proxy from the environment alone, so the image ships
-`/usr/local/bin/gh`, a six-line wrapper that sets `HTTPS_PROXY` and
-`SSL_CERT_FILE` for its own process and execs `/usr/bin/gh`. Unset, it exits
-non-zero with a message rather than dialling out, because a silent direct
-connection would send the placeholder to GitHub and return a 401 nobody can
-explain. `/usr/local/bin` leads `PATH` so this wrapper wins over a mise shim that
-a repo's `mise.toml` might install.
+git reads that file after `~/.gitconfig`, because it is the XDG global config, so
+its url-scoped entries win where both speak. There is no `HTTPS_PROXY` and no
+`SSL_CERT_FILE`. A global proxy would put every other https client in the sandbox
+behind the allowlist, so one stale entry would read as a network outage for a
+toolchain. Scoping keeps the blast radius on the credential path.
 
-The environment rides on each `podman exec` rather than sitting on the container,
+`gh` takes its proxy from the environment alone and has no config for it, so the
+image ships `/usr/local/bin/gh`, a wrapper that reads `http.https://github.com.proxy`
+and `sslCAInfo` out of the same git config, sets them for its own process and
+execs `/usr/bin/gh`. Unset, it exits non-zero with a message rather than dialling
+out, because a silent direct connection would send the placeholder to GitHub and
+return a 401 nobody can explain. `/usr/local/bin` leads `PATH` so this wrapper
+wins over a mise shim that a repo's `mise.toml` might install.
+
+The variable rides on each `podman exec` rather than sitting on the container,
 because the toolchain install at session start must reach the network directly.
-Provisioning is the one step a dead proxy must not break. It also means the
-values are recomputed per command from one resolution at session start, so a CA
-created later needs a restart to take effect.
+Provisioning is the one step a dead proxy must not break. The git config is
+written once, before the container exists, so a CA or placeholder regenerated
+later needs the container recreated to take effect.
 
 Nothing is emitted unless the CA resolves to a mountable file, and the running
 container is then checked for two things: that mount, and a `gh` that resolves to
@@ -333,6 +337,9 @@ token read, and the four `proxy:*` tasks. None of it is agent code. A sandbox
 command can ask the proxy for a token and can never read one.
 
 ## Tasks
+
+The four `proxy:*` tasks are scripts under `mise/tasks/proxy/`, which mise
+registers by directory. The sandbox tasks stay inline in `mise.toml`.
 
 Build the image once before the first session, otherwise bash refuses because
 `--pull never` finds nothing.
