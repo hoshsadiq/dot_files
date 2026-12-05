@@ -12,11 +12,10 @@ metrics:
   listen: "127.0.0.1:0"
 
 transforms:
-  # The Basic hosts: git-upload-pack and receive-pack answer only to Basic, and a
-  # registry token endpoint takes Basic too. Bearer on any of them is a 401 or 403.
   - name: secrets
     config:
       secrets:
+        # git-upload-pack and receive-pack answer only to Basic.
         - source:
             type: env
             var: IRON_GITHUB_TOKEN
@@ -28,14 +27,13 @@ transforms:
               require_tls: true
             - host: "gist.github.com"
               require_tls: true
-            # Only the token exchange. A registry hands back a scoped bearer for
-            # the blobs themselves, and overwriting that breaks the pull.
+            # The exchange only: the registry hands back a scoped bearer for the
+            # blobs, and overwriting that breaks the pull.
             - host: "ghcr.io"
               paths: ["/token", "/token/*"]
               require_tls: true
 
-        # The Bearer hosts: the API, its upload endpoint, archives, raw files and
-        # the package registries.
+        # Everything else that takes the same GitHub token takes Bearer.
         - source:
             type: env
             var: IRON_GITHUB_TOKEN
@@ -59,6 +57,57 @@ transforms:
               require_tls: true
             - host: "rubygems.pkg.github.com"
               require_tls: true
+
+        - source:
+            type: env
+            var: IRON_GITLAB_TOKEN
+          inject:
+            header: "Authorization"
+            formatter: "Bearer {{ .Value }}"
+          rules:
+            - host: "gitlab.com"
+              require_tls: true
+
+        # jira-cli sends Basic with the account email and an API token, so the
+        # value is the whole header.
+        - source:
+            type: env
+            var: IRON_JIRA_AUTH
+          inject:
+            header: "Authorization"
+            formatter: "{{ .Value }}"
+          rules:
+            - host: "*.atlassian.net"
+              require_tls: true
+
+        # argocd issues one bearer per server, so each host names its own entry.
+        # The hosts are this machine's, and proxy:start fills them from the local
+        # argocd config.
+        - source: {type: env, var: IRON_ARGOCD_TOKENS, json_key: "tm-argocd.dev.global.cinnamon-bun.com"}
+          inject: {header: "Authorization", formatter: "Bearer {{ .Value }}"}
+          rules:
+            - host: "tm-argocd.dev.global.cinnamon-bun.com"
+              require_tls: true
+        - source: {type: env, var: IRON_ARGOCD_TOKENS, json_key: "tm-argocd.preprod.global.cinnamon-bun.com"}
+          inject: {header: "Authorization", formatter: "Bearer {{ .Value }}"}
+          rules:
+            - host: "tm-argocd.preprod.global.cinnamon-bun.com"
+              require_tls: true
+        - source: {type: env, var: IRON_ARGOCD_TOKENS, json_key: "argocd.preprod.chocolate-brownie.com"}
+          inject: {header: "Authorization", formatter: "Bearer {{ .Value }}"}
+          rules:
+            - host: "argocd.preprod.chocolate-brownie.com"
+              require_tls: true
+
+  # SigV4 cannot be injected as a header, so the request is re-signed instead.
+  # The credential is the host's own SSO session: the SDK chain refreshes it.
+  - name: aws_auth
+    config:
+      credentials_provider:
+        type: workload_identity
+      rules:
+        - host: "*.amazonaws.com"
+          require_tls: true
 
 log:
   level: "info"

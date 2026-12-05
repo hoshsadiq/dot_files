@@ -52,20 +52,63 @@ rotate_log() {
 	[ -f "$1" ] || install -m 600 /dev/null "$1"
 }
 
+gitlab_token() { glab config get token --host gitlab.com 2>/dev/null | head -1 || true; }
+
+jira_auth() {
+	local token login config="$HOME/.config/.jira/.config.yml"
+	token="$(security find-generic-password -s jira-cli -w 2>/dev/null || true)"
+	login="$(yq -r '.login // ""' "$config" 2>/dev/null || true)"
+	[ -n "$token" ] && [ -n "$login" ] || return 0
+	printf 'Basic %s' "$(printf '%s:%s' "$login" "$token" | base64)"
+}
+
+# One bearer per server, keyed by host, because the JSON source unlocks only a
+# named field.
+argocd_tokens() {
+	local config="$HOME/.config/argocd/config" out='{}' server user token
+	[ -f "$config" ] || {
+		printf '{}'
+		return 0
+	}
+	while IFS=$'\t' read -r server user; do
+		[ -n "$server" ] || continue
+		token="$(yq -r --arg u "$user" '.users[] | select(.name == $u) | ."auth-token" // ""' "$config" 2>/dev/null || true)"
+		[ -n "$token" ] || continue
+		out="$(jq --arg h "$(printf '%s' "$server" | sed -E 's#^https?://##; s#/+$##')" --arg t "$token" '. + {($h): $t}' <<<"$out")"
+	done < <(yq -r '.contexts[] | [.server, .user] | @tsv' "$config" 2>/dev/null || true)
+	printf '%s' "$out"
+}
+
+aws_profile() {
+	printf '%s' "${AWS_PROFILE:-$(sed -n 's/^\[profile \(.*\)\]/\1/p' "$HOME/.aws/config" 2>/dev/null | head -1)}"
+}
+
 launch() {
 	local ca="$1" port="$2" log="$3" token
+	local -a secrets
 	token="$(gh auth token 2>/dev/null || true)"
 	if [ -z "$token" ]; then
 		printf 'gh auth token returned nothing; run gh auth login on the host first\n' >&2
 		return 1
 	fi
-	IRON_GITHUB_TOKEN="$token" \
-	IRON_TLS_CA_CERT="$ca" \
-	IRON_TLS_CA_KEY="$(dirname "$ca")/ca.key" \
-	IRON_PROXY_TUNNEL_LISTEN="127.0.0.1:$port" \
+	local gitlab jira argocd profile
+	gitlab="$(gitlab_token)"
+	jira="$(jira_auth)"
+	argocd="$(argocd_tokens)"
+	profile="$(aws_profile)"
+	secrets=(IRON_GITHUB_TOKEN="$token")
+	[ -n "$gitlab" ] && secrets+=(IRON_GITLAB_TOKEN="$gitlab")
+	[ -n "$jira" ] && secrets+=(IRON_JIRA_AUTH="$jira")
+	[ "$argocd" != "{}" ] && secrets+=(IRON_ARGOCD_TOKENS="$argocd")
+	[ -n "$profile" ] && secrets+=(AWS_PROFILE="$profile")
+	env "${secrets[@]}" \
+		IRON_TLS_CA_CERT="$ca" \
+		IRON_TLS_CA_KEY="$(dirname "$ca")/ca.key" \
+		IRON_PROXY_TUNNEL_LISTEN="127.0.0.1:$port" \
 		nohup iron-proxy -config "$POLICY" >>"$log" 2>&1 &
 	printf '%s' "$!"
 }
+
 
 wait_ready() {
 	local pid="$1" port="$2" log="$3" deadline

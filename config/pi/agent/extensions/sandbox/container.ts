@@ -82,6 +82,12 @@ const SECRETS = [
 	// The log records the paths other sandboxes asked for, and rotation numbers it.
 	".config/iron-proxy/proxy.log*",
 	".config/iron-proxy/policy.sha",
+	// Credential stores for the CLIs the proxy serves.
+	".config/argocd",
+	".config/gcx",
+	".config/.jira",
+	".config/glab-cli",
+	".config/rclone",
 	".config/sops",
 	".docker",
 	".netrc",
@@ -420,9 +426,14 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings, pr
 		// Go reads guest vCPUs, so the limit comes from the container's cpu count.
 		GOMAXPROCS: cpus,
 		GOFLAGS: `-p=${cpus}`,
-		// gh exits before it sends anything without a token, and the proxy
-		// overwrites whatever it sends, so the value is a flag, not a credential.
+		// Each of these is a flag that stops a CLI refusing to start. The proxy
+		// replaces or re-signs whatever the client sends, so none is a credential.
 		GH_TOKEN: "injected-by-proxy",
+		GITLAB_TOKEN: "injected-by-proxy",
+		JIRA_API_TOKEN: "injected-by-proxy",
+		ARGOCD_AUTH_TOKEN: "injected-by-proxy",
+		AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
+		AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 	};
 	// The proxy is container wide, so every https client needs it and every one
 	// of them has to trust the certificate it mints. These are the names the
