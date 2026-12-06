@@ -65,6 +65,15 @@ child=$!
 exit $?`;
 
 const CONTAINER_HOME = "/home/dev";
+/** The operator's own scripts, mounted read-only so `wt` and the rest exist here. */
+const DOTFILES_BIN = `${CONTAINER_HOME}/dot_files/bin`;
+
+/**
+ * `git worktree` works, and it leaves the herdr workspace and the session
+ * bookkeeping behind, which is what `wt` exists to keep in step. Refusing the
+ * raw form is the only way an agent that never read the skill stops using it.
+ */
+const RAW_WORKTREE = /(^|[\s;&|(])git\s+worktree\s+(add|remove|move|prune)\b/;
 const KILL_GRACE_SECONDS = 0.5;
 const LOCK_WAIT_MS = 15 * 60 * 1000;
 const KILLED_EXIT = 137;
@@ -517,7 +526,7 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings, on
 		// `go build` only finds them when the shim directory leads PATH. It sits
 		// behind /usr/local/bin so the gh wrapper there wins over a mise gh that a
 		// repo happens to declare, which would otherwise dial out unproxied.
-		PATH: `/usr/local/bin:/mise/data/shims:${CONTAINER_HOME}/.local/bin:/usr/bin:/bin`,
+		PATH: `/usr/local/bin:/mise/data/shims:${DOTFILES_BIN}:${CONTAINER_HOME}/.local/bin:/usr/bin:/bin`,
 		GOCACHE: "/cache/go-build",
 		GOMODCACHE: "/cache/go-mod",
 		npm_config_cache: "/cache/npm",
@@ -808,6 +817,11 @@ export function createSandboxBashOperations(names: SandboxNames): BashOperations
 	return {
 		exec: async (command, cwd, { onData, signal, timeout, env }) => {
 			if (signal?.aborted) throw new Error("aborted");
+			if (RAW_WORKTREE.test(command)) {
+				throw new Error(
+					"git worktree is refused here. Use wt: `wt <branch>` creates one, `wt spawn` creates and starts an agent in it, `wt rm <branch>` removes it and closes its workspace. Raw git worktree leaves the herdr workspace and the session store behind.",
+				);
+			}
 			const pidFile = `/tmp/pi-sbx-${randomUUID()}.pid`;
 			const args = ["exec", "--workdir", cwd || names.workspace];
 			for (const [key, value] of forwardedEnvironment(env)) args.push("--env", `${key}=${value}`);
