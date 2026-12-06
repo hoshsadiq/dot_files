@@ -315,11 +315,19 @@ proxy in front of the gateway, and that list is its input.
 
 ### A fresh boot
 
-A LaunchAgent runs `onecli-stack ensure` at login, with `RunAtLoad` and no
+A LaunchAgent runs `onecli-stack up` at login, with `RunAtLoad` and no
 `KeepAlive`. Login launch beats a line in the shell profile because the stack has
 to be healthy for a session that starts in any terminal, and because a profile
-hook makes every new shell wait on it. No `KeepAlive` on purpose: a deliberate
-`mise run onecli:down` stays down instead of being fought.
+hook makes every new shell wait on it.
+
+It is `up` rather than `ensure` because the job has no agent: `ensure` also
+checks `~/.config/onecli/agent.env`, which a machine waiting for its first
+`onecli connect` does not have, so the job would report failure on every login
+after starting the stack correctly.
+
+No `KeepAlive`, so the job does not re-start the stack behind a deliberate
+`mise run onecli:down`. A session's preflight does start it again, and that is
+the intended net below this one.
 
 Install it from the main checkout, so the job points at a path that outlives any
 branch:
@@ -329,8 +337,7 @@ mise run onecli:autostart install
 ```
 
 The log is `~/Library/Logs/onecli-stack.log`, and its errors are in
-`onecli-stack.err` beside it. The job is the second net. The preflight in a
-session is the first, so a stopped stack is started either way.
+`onecli-stack.err` beside it.
 
 This extension and the seam are both loaded from the checkout that
 `install/pi-setup.sh` links into `~/.pi/agent/extensions`, which is
@@ -368,11 +375,12 @@ generate a new key once the vault volume exists.
 ### Upgrading without losing the vault
 
 `mise run onecli:upgrade <version>` backs up first, moves `ONECLI_VERSION`, brings
-the stack up, then proves the vault survived: the volume is still there, the item
-count is unchanged, and the gateway reports the new version. It does not revert
-the pin, because an upgrade is meant to stay. Migrations run forward, so a
-checkout left on the old pin may now have a schema newer than its code: restore
-from the backup above rather than guessing. This task does not re-vendor
+the stack up, then checks what it can: the volume is still there, the item count
+is compared before and after (a change is a warning, not a failure), and the
+gateway must report the new version. A failed start or a wrong version puts the
+pin back, and a successful one leaves it. Migrations run forward, so a checkout
+left on the old pin may now have a schema newer than its code: restore from the
+backup above rather than guessing. This task does not re-vendor
 `docker-compose.yml`; diff the new upstream copy against this one when it changes.
 
 ### With the gateway down
@@ -405,6 +413,8 @@ Build the image once before the first session, otherwise bash refuses because
 - `mise run onecli:env` writes the secrets file once, and never after a vault exists
 - `mise run onecli:adopt` rebuilds it from a running stack, for when it is lost
 - `mise run onecli:up` starts the stack and returns once the gateway answers
+- `mise run onecli:apply` makes the running stack match the pinned version
+- `mise run onecli:pin <version>` moves the pin without touching the stack
 - `mise run onecli:down` stops it, which leaves every sandbox without https
 - `mise run onecli:preflight` runs, by hand, the chain a session runs
 - `mise run onecli:status` reports services, health from the host and from a sandbox, egress, and the GitHub app, and exits non-zero when a check fails

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Move ONECLI_VERSION without touching the running stack"
+
+set -Eeuo pipefail
+
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" pin "$@"

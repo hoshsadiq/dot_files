@@ -11,11 +11,13 @@ diff against this one, because of the one local change below.
 ## Running it
 
 ```bash
-mise run onecli:env       # writes the secrets file with fresh secrets, once
-mise run onecli:up        # starts the stack and returns once the gateway answers
-mise run onecli:status    # services, health, egress, the GitHub app; non-zero on a failure
-mise run onecli:down      # stops it, keeping the vault
-mise run onecli:backup    # copies the key and dumps the vault volume
+mise run onecli:env    # writes the secrets file once, with fresh secrets
+mise run onecli:up     # starts it, returns once the gateway answers
+mise run onecli:apply  # matches the running stack to the pin
+mise run onecli:pin    # moves the pin only, e.g. onecli:pin 3.1.0
+mise run onecli:status # services, health, egress, GitHub app
+mise run onecli:down   # stops it, keeping the vault
+mise run onecli:backup # copies the key and dumps the volume
 ```
 
 Open `http://127.0.0.1:10254` and create the owner account at once: until one

@@ -58,7 +58,9 @@ say() { printf '%s\n' "$*"; }
 fail() {
 	printf 'onecli-stack: %s\n' "$1" >&2
 	if [ -n "$JSON_FAILURE" ]; then
-		jq -nc --arg detail "$1" --arg fix "${2:-}" '{ok: false, detail: $detail, fix: $fix}'
+		# jq's own noise stays off stderr: a caller takes the last line there as the
+		# human message, and a jq that complains would replace it.
+		jq -nc --arg detail "$1" --arg fix "${2:-}" '{ok: false, detail: $detail, fix: $fix}' 2>/dev/null
 	fi
 	exit 1
 }
@@ -733,7 +735,7 @@ cmd_autostart() {
   <key>ProgramArguments</key>
   <array>
     <string>$ROOT/bin/onecli-stack</string>
-    <string>ensure</string>
+    <string>up</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
