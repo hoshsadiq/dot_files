@@ -1,4 +1,5 @@
 {
+  "defaultTools": ["+grep", "+find", "+ls"],
   "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
   "defaultProvider": "openrouter",
   "enableInstallTelemetry": false,
