@@ -280,6 +280,30 @@ function credentialAllowed(resolved: string): boolean {
 	});
 }
 
+/**
+ * A credential is the one kind that beats the deny list, because its own list is
+ * narrower: CREDENTIAL_ROOTS names every root it may mount, so a denied entry
+ * here still has to be on that list.
+ */
+function credentialMount(
+	entry: { path: string; required: boolean },
+	absolute: string,
+	resolved: string | undefined,
+	warnings: string[],
+): Mount | undefined {
+	if (!resolved) {
+		if (entry.required) throw new SandboxUnavailableError(`sandbox mount source does not exist: ${entry.path}`);
+		warnings.push(`skipped: ${entry.path} does not exist on this host`);
+		return undefined;
+	}
+	if (!credentialAllowed(resolved)) {
+		warnings.push(`${entry.path} refused: not a known credential path`);
+		return undefined;
+	}
+	warnings.push(`mounted credential ${entry.path} read-only`);
+	return { source: resolved, destination: containerDestination(absolute) };
+}
+
 export function resolveReadOnlyMounts(
 	entries: Array<{ path: string; required: boolean; credential?: boolean }>,
 ): MountResolution {
@@ -288,8 +312,13 @@ export function resolveReadOnlyMounts(
 	for (const entry of entries) {
 		const absolute = resolve(entry.path.startsWith("~") ? join(homedir(), entry.path.slice(1)) : entry.path);
 		const resolved = hostPath(absolute);
-		// A denied path is refused whether or not it is on disk, so a config that
-		// names one is told off now rather than when the file appears.
+		if (entry.credential) {
+			const mount = credentialMount(entry, absolute, resolved, warnings);
+			if (mount) mounts.push(mount);
+			continue;
+		}
+		// Everything else is held to the deny list, whether or not it is on disk, so
+		// a config that names a secret is told off now rather than when it appears.
 		const reason = refusalReason(absolute, resolved ?? absolute);
 		if (reason) {
 			warnings.push(`${entry.path} ${reason}`);
@@ -298,15 +327,6 @@ export function resolveReadOnlyMounts(
 		if (!resolved) {
 			if (entry.required) throw new SandboxUnavailableError(`sandbox mount source does not exist: ${entry.path}`);
 			warnings.push(`skipped: ${entry.path} does not exist on this host`);
-			continue;
-		}
-		if (entry.credential) {
-			if (!credentialAllowed(resolved)) {
-				warnings.push(`${entry.path} refused: not a known credential path`);
-				continue;
-			}
-			mounts.push({ source: resolved, destination: containerDestination(absolute) });
-			warnings.push(`mounted credential ${entry.path} read-only`);
 			continue;
 		}
 		mounts.push({ source: resolved, destination: containerDestination(absolute) });

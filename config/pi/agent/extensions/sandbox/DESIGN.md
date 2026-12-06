@@ -354,7 +354,12 @@ are fixed at creation. The stack's own data survives: the vault is in
 The secrets file is `~/.config/onecli/stack.env`, mode 0600, and
 `compose/onecli/.env` is a symlink to it. A worktree gets removed, and losing the
 file with it would orphan every stored credential while the database still holds
-them. `mise run onecli:backup` copies the key and dumps the volume into
+them. `ONECLI_STACK_STATE_DIR` and `ONECLI_STACK_ENV_FILE` can move that file, and the
+deny list above is written against the default location. A relocated state
+directory puts the key somewhere the sandbox would mount it, so leave it where it
+is.
+
+`mise run onecli:backup` copies the key and dumps the volume into
 `~/.config/onecli/backups/<timestamp>/`, printing sizes and never values.
 `mise run onecli:adopt` rebuilds the file from a running stack, which is the way
 back when it is gone and the vault is still there. The `env` task refuses to

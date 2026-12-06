@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadSandboxSettings, resolveOnecli, resolveReadOnlyMounts, type SandboxSettings } from "./container.ts";
@@ -122,4 +122,16 @@ test("the vault key and its backups are never mountable", () => {
 		assert.deepEqual(mounts, [], `${path} was mounted`);
 		assert.match(warnings[0] ?? "", /refused: .*never mounted/, `${path} was not refused`);
 	}
+});
+
+// The documented way to run kubectl in a trusted repo is a read-only credential
+// mount, and those roots sit on the deny list too. The credential path has to
+// win, with the vault key still refused however it is asked for.
+test("a named credential root beats the deny list, and the vault key never does", () => {
+	const kube = join(homedir(), ".kube", "config");
+	const allowed = resolveReadOnlyMounts([{ path: kube, required: false, credential: true }]);
+	assert.equal(allowed.mounts.length, existsSync(kube) ? 1 : 0);
+	const key = resolveReadOnlyMounts([{ path: "~/.config/onecli/stack.env", required: false, credential: true }]);
+	assert.deepEqual(key.mounts, []);
+	assert.match(key.warnings[0] ?? "", /not a known credential path/);
 });

@@ -163,6 +163,8 @@ migrate_env() {
 generate_env() {
 	local template="$COMPOSE_DIR/.env.example" line
 	[ -f "$template" ] || fail "missing $template"
+	local tmp
+	tmp="$(mktemp "$STATE_DIR/.env.XXXXXX")"
 	(
 		umask 077
 		while IFS= read -r line || [ -n "$line" ]; do
@@ -176,8 +178,11 @@ generate_env() {
 			*) printf '%s\n' "$line" ;;
 			esac
 		done <"$template"
-	) >"$SECRETS"
-	chmod 600 "$SECRETS"
+	) >"$tmp" || { rm -f "$tmp"; fail "could not write $tmp"; }
+	chmod 600 "$tmp"
+	# Renamed into place, so an interrupted run never leaves a partial file that
+	# the existence check then accepts for ever.
+	mv "$tmp" "$SECRETS"
 	progress "wrote $SECRETS with fresh secrets; back it up with 'onecli-stack backup'"
 }
 
@@ -191,7 +196,8 @@ valid_value() {
 # Rewrites one key in SECRETS, or appends it, without disturbing the rest.
 set_secret() {
 	local key="$1" value="$2" tmp
-	valid_value "$value" || fail "'$value' is not a value this file can hold: letters, digits, dot, dash and underscore only"
+	# Never echo the value: this is the one place a future caller could leak a secret.
+	valid_value "$value" || fail "a $key value must be letters, digits, dot, dash and underscore only"
 	tmp="$(mktemp "$SECRETS.XXXXXX")"
 	chmod 600 "$tmp"
 	if grep -q "^$key=" "$SECRETS"; then
@@ -322,7 +328,10 @@ gateway_health() {
 	curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null | jq -er '.version // "unknown"' 2>/dev/null
 }
 
-compose() { docker compose --project-directory "$COMPOSE_DIR" -f "$COMPOSE_FILE" --env-file "$SECRETS" "$@"; }
+# -p, so the project the seam inspects is the project compose acts on. The
+# compose file names it too, and an override that changed only one side would
+# point every volume check at the wrong stack.
+compose() { docker compose -p "$COMPOSE_PROJECT" --project-directory "$COMPOSE_DIR" -f "$COMPOSE_FILE" --env-file "$SECRETS" "$@"; }
 
 stack_up() {
 	ensure_env
@@ -378,8 +387,10 @@ egress_probe() {
 		proxy="$(agent_var HTTPS_PROXY)"
 		proxy="${proxy//host.containers.internal/127.0.0.1}"
 		[ -n "$proxy" ] || { printf '000 no-agent-file\n'; return 0; }
-		result="$(curl -sS -o /dev/null -w '%{http_code} %header{x-onecli-decision}' -m 15 \
-			--proxy "$proxy" --cacert "$GATEWAY_CA" "https://$host/" 2>/dev/null)" || result=""
+		# The proxy URL carries the agent credential, so it goes in on stdin rather
+		# than in argv, where ps would show it to every process on this machine.
+		result="$(printf 'proxy = "%s"\ncacert = "%s"\n' "$proxy" "$GATEWAY_CA" |
+			curl -sS --config - -o /dev/null -w '%{http_code} %header{x-onecli-decision}' -m 15 "https://$host/" 2>/dev/null)" || result=""
 	fi
 	code="${result%% *}"
 	decision="${result#"$code"}"
@@ -431,14 +442,15 @@ ensure() {
 	JSON_FAILURE=1
 	local version
 	progress "checking the podman machine"
-	# One lock covers the machine and the stack, so two cold sessions cannot
-	# both start a VM or a stack.
-	if ! machine_running || ! gateway_health >/dev/null; then
+	# The probe comes first and its answer is kept, so a healthy machine pays one
+	# local request and nothing else. One lock covers the machine and the stack,
+	# so two cold sessions cannot both start a VM or a stack.
+	version="$(gateway_health)" || version=""
+	if ! machine_running || [ -z "$version" ]; then
 		with_lock stack_locked
 		release_lock
+		version="$(gateway_health)" || version=""
 	fi
-	progress "probing the gateway at $HEALTH_URL"
-	version="$(gateway_health)" || version=""
 	[ -n "$version" ] || fail "the stack is up but the gateway does not answer $HEALTH_URL" "mise run onecli:up"
 	require_credentials
 	if [ -n "$CONTAINER" ]; then
@@ -667,10 +679,12 @@ cmd_upgrade() {
 	set_secret ONECLI_VERSION "$want"
 	say "pinned ONECLI_VERSION=$from -> $want"
 	# A subshell so a failed start can put the pin back instead of exiting here.
+	# The version is read again outside it, because the subshell cannot set it.
 	if ! (with_lock apply_locked); then
 		set_secret ONECLI_VERSION "$from"
 		fail "the stack did not come up on $want, so the pin is back at $from; the backup above still holds the old vault"
 	fi
+	GATEWAY_VERSION="$(gateway_health)" || GATEWAY_VERSION=""
 	if [ "$GATEWAY_VERSION" != "$want" ]; then
 		set_secret ONECLI_VERSION "$from"
 		fail "the gateway still reports $GATEWAY_VERSION after pinning $want, so the pin is back at $from"
