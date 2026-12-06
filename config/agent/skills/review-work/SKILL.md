@@ -56,16 +56,24 @@ Reviewers inherit the project's skills, so point a lane at the one that fits it:
 `guideline-code-review` for lane 3, `guideline-security` for lane 4, and the stack's own skill
 when the repo has one. Name the skill in the lane prompt and let the reviewer read it.
 
-Each call carries the shared header plus its own lane prompt:
+**Write each lane prompt to a file, then pass a short task pointing at it.** A long `task`
+string is dropped before the tool sees it. The launch then arrives with no task at all.
 
 ```text
-subagent({ agent: "reviewer", async: true, cwd: <worktree>,
-  task: `<header>\n\n<lane 1 prompt>` })
+1. Write the header plus the lane prompt to .omo/reviews/lane1.md, and so on for lanes 2 to 5.
+2. Launch, five calls in one message, one per lane:
+
+subagent({ agent: "reviewer", async: true, cwd: "<worktree>",
+  lane: { version: 1, key: "lane1-goal", mode: "review", outputPaths: [".omo/reviews/out1.md"] },
+  task: "Read .omo/reviews/lane1.md and do it. Write your verdict to .omo/reviews/out1.md." })
 ```
 
-Repeat that four more times in the same message, swapping in the lane 2 to 5 prompts from the
-sections below. The header is the goal, the base commit, the changed files, the run command and
-the claims, so every lane starts from the same facts. Leave `model` unset on lanes 1, 2, 3 and 5
+Keep `task` under 300 characters. Everything that makes the lane useful lives in the file: the
+header, the lane prompt, the load-bearing claims. `lane` is the only field that names the child,
+and it takes an object, not a string. There is no `label` field, and nothing reads one.
+
+Repeat for lanes 2 to 5. The header is the goal, the base commit, the changed files, the run
+command and the claims, so every lane starts from the same facts. Leave `model` unset on lanes 1, 2, 3 and 5
 so they use the reviewer profile default. Set `model: "openrouter/moonshotai/kimi-k3.1-pro"` on
 lane 4, the security review.
 
