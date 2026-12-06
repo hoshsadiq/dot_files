@@ -94,4 +94,16 @@ test("the egress check fails for a container that cannot answer", async (t) => {
 		ONECLI_STACK_EGRESS_HOSTS: hosts,
 	});
 	assert.equal(result.ok, false);
+	// The seam's own refusal, not the client's "exited N" fallback: a check that
+	// wrongly succeeded must not be able to satisfy this assertion.
+	assert.match(result.detail ?? "", /did not answer through the gateway/);
+});
+
+test("the real seam's egress reports success when it has nothing to fail on", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-hosts-ok-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const hosts = join(dir, "egress-hosts.txt");
+	writeFileSync(hosts, "# an empty list asks nothing\n");
+	const { result } = await realSeam(t, ["egress"], { ONECLI_STACK_EGRESS_HOSTS: hosts });
+	assert.equal(result.ok, true);
 });

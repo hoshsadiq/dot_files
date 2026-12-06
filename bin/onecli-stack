@@ -332,8 +332,9 @@ start_machine() {
 
 # The single local request a healthy machine pays. Prints the gateway's
 # version on success.
+# A body without a version is not a healthy gateway, however it got there.
 gateway_health() {
-	curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null | jq -er '.version // "unknown"' 2>/dev/null
+	curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null | jq -er '.version | select(type == "string" and length > 0)' 2>/dev/null
 }
 
 # -p, so the project the seam inspects is the project compose acts on. The
@@ -639,6 +640,7 @@ cmd_egress() {
 	JSON_FAILURE=1
 	[ -n "$CONTAINER" ] || CONTAINER="$(podman ps --filter label=pi-sbx.repo --format '{{.Names}}' 2>/dev/null | head -1 || true)"
 	if egress_status "$CONTAINER"; then
+		jq -nc --arg detail "every host in $EGRESS_HOSTS answered" '{ok: true, detail: $detail}'
 		return 0
 	fi
 	fail "a host on $EGRESS_HOSTS did not answer through the gateway" "mise run onecli:up, then mise run onecli:egress"
@@ -691,8 +693,12 @@ cmd_upgrade() {
 	set_secret ONECLI_VERSION "$want"
 	say "pinned ONECLI_VERSION=$from -> $want"
 	# A subshell so a failed start can put the pin back instead of exiting here.
-	# The version is read again outside it, because the subshell cannot set it.
-	if ! (with_lock apply_locked); then
+	# Traps do not survive into a subshell, so the lock release is re-armed inside
+	# it, and the version is read again outside, where the subshell cannot set it.
+	if ! (
+		trap release_lock EXIT
+		with_lock apply_locked
+	); then
 		set_secret ONECLI_VERSION "$from"
 		fail "the stack did not come up on $want, so the pin is back at $from; the backup above still holds the old vault"
 	fi

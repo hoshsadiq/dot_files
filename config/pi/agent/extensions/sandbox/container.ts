@@ -291,13 +291,16 @@ function credentialMount(
 	resolved: string | undefined,
 	warnings: string[],
 ): Mount | undefined {
+	// The allow list is decided first, so a path it does not know is refused by
+	// name whether or not it is on disk. Otherwise an absent secret reads as
+	// "does not exist" and, when the entry is required, throws instead.
+	if (!credentialAllowed(resolved ?? absolute)) {
+		warnings.push(`${entry.path} refused: not a known credential path`);
+		return undefined;
+	}
 	if (!resolved) {
 		if (entry.required) throw new SandboxUnavailableError(`sandbox mount source does not exist: ${entry.path}`);
 		warnings.push(`skipped: ${entry.path} does not exist on this host`);
-		return undefined;
-	}
-	if (!credentialAllowed(resolved)) {
-		warnings.push(`${entry.path} refused: not a known credential path`);
 		return undefined;
 	}
 	warnings.push(`mounted credential ${entry.path} read-only`);
