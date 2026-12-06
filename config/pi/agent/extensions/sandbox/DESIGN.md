@@ -39,6 +39,10 @@ The modules volume keeps a Linux install away from the operator's darwin tree.
 Defaults live in `config.json`. A trusted repo may lower a limit in
 `.pi/sandbox.json` but never raise one, and never switch the sandbox off.
 `enabled: false` in `config.json`, or `PI_SANDBOX=off`, disables the extension.
+
+`onecli.vault` in `config.json` names the vault every sandbox registers against.
+It comes from the shipped config only: a trusted repo cannot point a sandbox at
+another vault, and a test holds that.
 Every container is created with:
 
 - `--memory 1g --memory-swap 1g --cpus 1 --pids-limit 512`
@@ -209,8 +213,10 @@ Three details make it work:
 - The script runs with `ONECLI_RUNTIME=docker`. Podman writes
   `/run/.containerenv` rather than `/.dockerenv`, so the script would otherwise
   read the container as a server, keep its api on loopback, and fetch nothing.
-- The token reaches the script on standard input, so it is never in `ps`, a log
-  or a file.
+- The token reaches the script on standard input, so it is never in a host
+  argument list, a log or a file. Inside the container it is one argument to the
+  install script for the life of that process, and that container's own user ends
+  up holding the credential regardless.
 
 A container that already holds its agent keeps it. `agent-ensure` reuses the
 identity whose id matches the file in the container, and two sessions starting
@@ -245,8 +251,9 @@ nothing at all: the header is added before the first request, so git is never
 challenged and no credential helper runs.
 
 The certificates live under `/home/dev/.config/onecli`, written by the connect
-script itself. The wrapper adds `host.containers.internal` to `NO_PROXY`, which
-the script does not name and the stack's own probes need.
+script itself. The wrapper adds `host.containers.internal` and
+`host.docker.internal` to `NO_PROXY`, which the script does not name and the
+stack's own probes need.
 
 Three consequences follow from intercepting everything:
 
@@ -256,9 +263,15 @@ Three consequences follow from intercepting everything:
 - A client that honours none of those variables fails closed rather than
   connecting directly, which is the right direction but looks like an outage.
 
-A container created before the `host.docker.internal` alias existed cannot get
-one, so it refuses bash and names the removal that replaces it. The certificates
-need no recreation: the next session rewrites them.
+A container created before this change carries the operator's own agent proxy in
+its creation environment. That is the shared identity this change removes, and no
+wrapper can take it back out of `/proc/1/environ`, so such a container refuses
+bash and names the removal that replaces it.
+
+A reused container keeps the certificates it was given, because registration
+returns before the connect script runs once the identity matches. A rotated
+gateway certificate therefore needs `podman rm -f` and a new session, the same as
+a changed limit or mount.
 
 ### Injection is per item, not per scheme in this repo
 
@@ -365,10 +378,9 @@ A LaunchAgent runs `onecli-stack up` at login, with `RunAtLoad` and no
 to be healthy for a session that starts in any terminal, and because a profile
 hook makes every new shell wait on it.
 
-It is `up` rather than `ensure` because the job has no agent: `ensure` also
-checks `~/.config/onecli/agent.env`, which a machine waiting for its first
-`onecli connect` does not have, so the job would report failure on every login
-after starting the stack correctly.
+It is `up` rather than `ensure` because the job's whole job is the stack: `ensure`
+also probes a container when one is named, and says nothing the login needs. No
+agent is involved either way, since `ensure` no longer reads any agent file.
 
 No `KeepAlive`, so the job does not re-start the stack behind a deliberate
 `mise run onecli:down`. A session's preflight does start it again, and that is
