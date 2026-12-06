@@ -260,11 +260,102 @@ They live in the gateway's Postgres, encrypted with `SECRET_ENCRYPTION_KEY` from
 `compose/onecli/.env`. Only the gateway decrypts them, at request time. Rotating
 one is an edit on the item's page: agents use the new value on their next request.
 
-### Long lived, but not managed
+### One seam, so the stack can move
 
-The stack restarts with the machine's container runtime only if you tell it to.
-It does not survive a reboot on its own. Bring it back with `mise run onecli:up`
-and check it with `mise run onecli:status`.
+Every local detail of running the stack lives in `bin/onecli-stack`: bringing it
+up, probing health, reading its version, reporting status, backing it up. The
+`onecli:*` tasks are one-line wrappers around it, and this extension runs it and
+reads its answer, so neither knows a compose file, a container name or a podman
+command. What must survive the move to a cluster is the contract: probe first,
+fail closed naming the command that fixes it, bound the wait, and stay safe when
+two sessions start at once. What gets replaced is that one file, and this
+extension needs no change.
+
+### Before a container exists
+
+An environment fixed at creation cannot be repaired later, so the credential
+chain is settled first, in this order, stopping at the first piece that cannot
+be fixed:
+
+1. The podman machine runs. Starting it is bounded, and progress goes to the
+   session's status line, because a cold boot looks like a hang.
+2. The stack answers. The gateway's own health endpoint is asked first, so a
+   healthy machine pays one local request and no container change. The stack is
+   started only when that probe fails, behind a lock two sessions share.
+3. `~/.config/onecli/agent.env` and both certificates are there, and the file
+   carries a proxy URL.
+4. The container that was just created can reach the gateway at
+   `host.containers.internal:10255`.
+
+A failure at any step refuses bash and names the piece and the command that
+fixes it by hand. A session whose `agent.env` is absent has no credential path
+to verify, so it keeps the warning and runs without the gateway, which is what a
+fresh machine needs to bootstrap. Nothing here stops a container.
+
+### Reaching this machine is not egress
+
+`NO_PROXY` always carries `localhost`, `127.0.0.1` and `host.containers.internal`,
+whatever the agent file says, and the extension adds them itself. The gateway
+refuses private destinations, so a sandbox call to the OneCLI api on 10256 that
+went through the proxy came back as a refusal that looks like an outage.
+
+What a sandbox may reach on the internet is one list,
+`config/onecli/egress-hosts.txt`. Today it is a reachability check:
+`mise run onecli:status` fetches every host on it from inside a sandbox, through
+the gateway, so a host that stopped answering fails a check instead of a build.
+The gateway is not an allowlist by its own documentation: a host with no vault
+item is forwarded anonymously. Refusing unlisted hosts needs an allowlisting
+proxy in front of the gateway, and that list is its input.
+
+### A fresh boot
+
+A LaunchAgent runs `onecli-stack ensure` at login, with `RunAtLoad` and no
+`KeepAlive`. Login launch beats a line in the shell profile because the stack has
+to be healthy for a session that starts in any terminal, and because a profile
+hook makes every new shell wait on it. No `KeepAlive` on purpose: a deliberate
+`mise run onecli:down` stays down instead of being fought.
+
+Install it from the main checkout, so the job points at a path that outlives any
+branch:
+
+```bash
+mise run onecli:autostart install
+```
+
+The log is `~/Library/Logs/onecli-stack.log`. The job is the second net. The
+preflight in a session is the first, so a stopped stack is started either way.
+
+### After a reboot, or a podman machine restart
+
+The podman machine is a VM, and restarting it kills every sandbox container on
+the machine, not only this repo's, so never do it to fix the stack. When it does
+happen, expect this: `podman machine start`, then `mise run onecli:up`, then
+`mise run onecli:status`. Every sandbox container has to be recreated with
+`podman rm -f <name>` and a new pi session, because its environment and mounts
+are fixed at creation. The stack's own data survives: the vault is in
+`onecli_pgdata`, and the key sits outside every checkout at
+`~/.config/onecli/stack.env`.
+
+### The key has one home, outside every checkout
+
+The secrets file is `~/.config/onecli/stack.env`, mode 0600, and
+`compose/onecli/.env` is a symlink to it. A worktree gets removed, and losing the
+file with it would orphan every stored credential while the database still holds
+them. `mise run onecli:backup` copies the key and dumps the volume into
+`~/.config/onecli/backups/<timestamp>/`, printing sizes and never values.
+`mise run onecli:adopt` rebuilds the file from a running stack, which is the way
+back when it is gone and the vault is still there. The `env` task refuses to
+generate a new key once the vault volume exists.
+
+### Upgrading without losing the vault
+
+`mise run onecli:upgrade <version>` backs up first, moves `ONECLI_VERSION`, brings
+the stack up, then proves the vault survived: the volume is still there, the item
+count is unchanged, and the gateway reports the new version. It does not revert
+the pin, because an upgrade is meant to stay. Migrations run forward, so a
+checkout left on the old pin may now have a schema newer than its code: restore
+from the backup above rather than guessing. This task does not re-vendor
+`docker-compose.yml`; diff the new upstream copy against this one when it changes.
 
 ### With the gateway down
 
@@ -293,7 +384,14 @@ Build the image once before the first session, otherwise bash refuses because
 - `mise run sandbox:build` builds the image named in `config.json`
 - `mise run sandbox:stats` shows memory, cpu and pids per sandbox container
 - `mise run sandbox:prune` removes exited containers and dangling sandbox volumes
-- `mise run onecli:env` writes the stack's `.env` with fresh secrets, once
-- `mise run onecli:up` starts the stack and waits for health
+- `mise run onecli:env` writes the secrets file once, and never after a vault exists
+- `mise run onecli:adopt` rebuilds it from a running stack, for when it is lost
+- `mise run onecli:up` starts the stack and returns once the gateway answers
 - `mise run onecli:down` stops it, which leaves every sandbox without https
-- `mise run onecli:status` reports each service and whether its port answers
+- `mise run onecli:preflight` runs, by hand, the chain a session runs
+- `mise run onecli:status` reports services, health from the host and from a sandbox, egress, and the GitHub app, and exits non-zero when a check fails
+- `mise run onecli:egress` fetches every host in `egress-hosts.txt` from a sandbox
+- `mise run onecli:version` shows the pinned version and the one the gateway reports
+- `mise run onecli:backup` copies the key and dumps the vault volume
+- `mise run onecli:upgrade <version>` backs up, moves the pin, and proves the vault survived
+- `mise run onecli:autostart install` installs the login job

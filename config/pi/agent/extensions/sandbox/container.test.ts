@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -60,6 +60,24 @@ test("the API address is rewritten to the name a container resolves", (t) => {
 	const { env } = agentHome(t);
 	const setup = resolveOnecli(withAgentEnv(env));
 	assert.equal(setup.env?.ONECLI_API_HOST, "http://host.containers.internal:10256");
+});
+
+// Proxying a call to this machine hands it to a gateway that refuses private
+// destinations, so the address that call uses has to be excluded by name.
+test("this machine is never proxied, whichever agent file wrote NO_PROXY", (t) => {
+	const { env } = agentHome(t);
+	const setup = resolveOnecli(withAgentEnv(env));
+	for (const value of [setup.env?.NO_PROXY ?? "", setup.env?.no_proxy ?? ""]) {
+		assert.equal(value.split(",").includes("host.containers.internal"), true);
+		assert.equal(value.split(",").includes("localhost"), true);
+	}
+});
+
+test("a NO_PROXY entry the file already carried survives the merge", (t) => {
+	const { env } = agentHome(t);
+	writeFileSync(env, `${readFileSync(env, "utf8")}export NO_PROXY='localhost,127.0.0.1,.corp.example'\n`);
+	const setup = resolveOnecli(withAgentEnv(env));
+	assert.equal(setup.env?.NO_PROXY?.split(",").includes(".corp.example"), true);
 });
 
 test("an absent agent.env withholds the whole gateway", (t) => {

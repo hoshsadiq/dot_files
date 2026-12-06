@@ -361,8 +361,19 @@ function gatewayEnv(values: Record<string, string>, proxy: string, placed: Place
 		NODE_EXTRA_CA_CERTS: placed.nodeCa,
 		ONECLI_API_HOST: containerApiHost(values.ONECLI_API_HOST),
 	};
-	if (values.NO_PROXY) env.NO_PROXY = values.NO_PROXY;
+	// The sandbox's calls to this machine must not go through the gateway: the
+	// gateway refuses private destinations, so a proxied call to the OneCLI api
+	// on 10256 comes back as a refusal that looks like an outage.
+	const noProxy = directHosts(values.NO_PROXY);
+	env.NO_PROXY = noProxy;
+	env.no_proxy = noProxy;
 	return env;
+}
+
+/** Everything that must never be proxied, whichever agent file wrote it. */
+function directHosts(configured: string | undefined): string {
+	const hosts = [...(configured ?? "").split(","), "localhost", "127.0.0.1", "host.containers.internal"];
+	return [...new Set(hosts.map((host) => host.trim()).filter(Boolean))].join(",");
 }
 
 /**
