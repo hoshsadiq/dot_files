@@ -1,0 +1,53 @@
+# Numeric hotkeys jump straight to a view.
+# Uses Shift+<number> to avoid colliding with k9s built-ins (which use 0-9
+# for log time-window in log views).
+hotKeys:
+  shift-0:
+    shortCut: Shift-0
+    description: ArgoCD Applications
+    command: applications
+
+  shift-1:
+    shortCut: Shift-1
+    description: Pods (all namespaces)
+    command: pods --all-namespaces
+
+  shift-2:
+    shortCut: Shift-2
+    description: HelmReleases
+    command: helmreleases
+
+  shift-3:
+    shortCut: Shift-3
+    description: Kustomizations
+    command: kustomizations
+
+  shift-4:
+    shortCut: Shift-4
+    description: Events
+    command: events
+
+  shift-5:
+    shortCut: Shift-5
+    description: Nodes
+    command: nodes
+
+  shift-6:
+    shortCut: Shift-6
+    description: Ingresses
+    command: ingresses
+
+  shift-7:
+    shortCut: Shift-7
+    description: Certificates (cert-manager)
+    command: certificates
+
+  shift-8:
+    shortCut: Shift-8
+    description: Services
+    command: services
+
+  shift-9:
+    shortCut: Shift-9
+    description: PVCs
+    command: persistentvolumeclaims

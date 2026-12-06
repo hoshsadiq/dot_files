@@ -1,3 +1,6 @@
+# Catppuccin Latte (light) - foregrounds tuned so text stays readable on
+# the near-white base. xray + dialog colors diverge from upstream to fix
+# invisible/very-low-contrast pairings.
 k9s:
   body:
     fgColor: '#4c4f69'
@@ -58,7 +61,7 @@ k9s:
       fgColor: '#4c4f69'
       bgColor: '#eff1f5'
       cursorColor: '#bcc0cc'
-      cursorTextColor: '#eff1f5'
+      cursorTextColor: '#4c4f69'
       graphicColor: '#ea76cb'
     charts:
       bgColor: '#eff1f5'
@@ -90,11 +93,11 @@ k9s:
         toggleOnColor: '#40a02b'
         toggleOffColor: '#6c6f85'
   dialog:
-    fgColor: '#df8e1d'
-    bgColor: '#7c7f93'
-    buttonFgColor: '#eff1f5'
-    buttonBgColor: '#8c8fa1'
+    fgColor: '#4c4f69'
+    bgColor: '#ccd0da'
+    buttonFgColor: '#4c4f69'
+    buttonBgColor: '#bcc0cc'
     buttonFocusFgColor: '#eff1f5'
-    buttonFocusBgColor: '#ea76cb'
-    labelFgColor: '#dc8a78'
+    buttonFocusBgColor: '#8839ef'
+    labelFgColor: '#4c4f69'
     fieldFgColor: '#4c4f69'

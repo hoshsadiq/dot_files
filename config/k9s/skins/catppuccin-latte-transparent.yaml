@@ -1,3 +1,7 @@
+# Catppuccin Latte (light) - transparent variant. Assumes a LIGHT terminal
+# background. All foregrounds are dark or saturated so they stay readable on
+# a near-white default bg. crumbs and dialogs keep solid backgrounds because
+# transparency defeats their purpose (they need to stand out as UI chrome).
 k9s:
   body:
     fgColor: '#4c4f69'
@@ -29,7 +33,7 @@ k9s:
       numKeyColor: '#e64553'
     crumbs:
       fgColor: '#eff1f5'
-      bgColor: default
+      bgColor: '#e64553'
       activeColor: '#dd7878'
     status:
       newColor: '#1e66f5'
@@ -39,25 +43,25 @@ k9s:
       errorColor: '#d20f39'
       highlightColor: '#04a5e5'
       killColor: '#8839ef'
-      completedColor: '#9ca0b0'
+      completedColor: '#6c6f85'
   info:
-    fgColor: '#fe640b'
+    fgColor: '#d20f39'
     sectionColor: '#4c4f69'
   views:
     table:
       fgColor: '#4c4f69'
       bgColor: default
-      cursorFgColor: '#ccd0da'
-      cursorBgColor: '#bcc0cc'
-      markColor: '#dc8a78'
+      cursorFgColor: '#eff1f5'
+      cursorBgColor: '#4c4f69'
+      markColor: '#8839ef'
       header:
-        fgColor: '#df8e1d'
+        fgColor: '#8839ef'
         bgColor: default
         sorterColor: '#04a5e5'
     xray:
       fgColor: '#4c4f69'
       bgColor: default
-      cursorColor: '#bcc0cc'
+      cursorColor: '#4c4f69'
       cursorTextColor: '#eff1f5'
       graphicColor: '#ea76cb'
     charts:
@@ -85,16 +89,16 @@ k9s:
       fgColor: '#4c4f69'
       bgColor: default
       indicator:
-        fgColor: '#7287fd'
+        fgColor: '#1e66f5'
         bgColor: default
         toggleOnColor: '#40a02b'
         toggleOffColor: '#6c6f85'
   dialog:
-    fgColor: '#df8e1d'
-    bgColor: default
-    buttonFgColor: '#eff1f5'
-    buttonBgColor: default
+    fgColor: '#4c4f69'
+    bgColor: '#ccd0da'
+    buttonFgColor: '#4c4f69'
+    buttonBgColor: '#bcc0cc'
     buttonFocusFgColor: '#eff1f5'
-    buttonFocusBgColor: '#ea76cb'
-    labelFgColor: '#dc8a78'
+    buttonFocusBgColor: '#8839ef'
+    labelFgColor: '#4c4f69'
     fieldFgColor: '#4c4f69'

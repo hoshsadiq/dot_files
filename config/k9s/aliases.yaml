@@ -1,0 +1,62 @@
+# Short aliases you type after `:` in k9s.
+# k9s already ships many defaults (dp, sts, sec, cm, svc, ing, ...); this file
+# adds ArgoCD, Flux, cert-manager, Gateway API, and Linkerd shortcuts to it.
+aliases:
+  # ---- ArgoCD ----
+  aa:    argoproj.io/v1alpha1/applications
+  aapp:  argoproj.io/v1alpha1/applications
+  aas:   argoproj.io/v1alpha1/applicationsets
+  ap:    argoproj.io/v1alpha1/appprojects
+
+  # ---- Flux (source-controller) ----
+  gr:    source.toolkit.fluxcd.io/v1/gitrepositories
+  hrepo: source.toolkit.fluxcd.io/v1/helmrepositories
+  ocirep: source.toolkit.fluxcd.io/v1beta2/ocirepositories
+  bkt:   source.toolkit.fluxcd.io/v1beta2/buckets
+
+  # ---- Flux (kustomize/helm) ----
+  ks:    kustomize.toolkit.fluxcd.io/v1/kustomizations
+  hr:    helm.toolkit.fluxcd.io/v2/helmreleases
+
+  # ---- Flux (image automation) ----
+  ir:    image.toolkit.fluxcd.io/v1beta2/imagerepositories
+  ip:    image.toolkit.fluxcd.io/v1beta2/imagepolicies
+  iua:   image.toolkit.fluxcd.io/v1beta2/imageupdateautomations
+
+  # ---- Flux (notifications) ----
+  alrt:  notification.toolkit.fluxcd.io/v1beta3/alerts
+  prov:  notification.toolkit.fluxcd.io/v1beta3/providers
+  rcvr:  notification.toolkit.fluxcd.io/v1/receivers
+
+  # ---- Flux Operator ----
+  fi:    fluxcd.controlplane.io/v1/fluxinstances
+  rset:  fluxcd.controlplane.io/v1/resourcesets
+  rsip:  fluxcd.controlplane.io/v1/resourcesetinputproviders
+
+  # ---- cert-manager ----
+  crt:   cert-manager.io/v1/certificates
+  crr:   cert-manager.io/v1/certificaterequests
+  iss:   cert-manager.io/v1/issuers
+  cci:   cert-manager.io/v1/clusterissuers
+  ord:   acme.cert-manager.io/v1/orders
+  chal:  acme.cert-manager.io/v1/challenges
+
+  # ---- Gateway API ----
+  gw:    gateway.networking.k8s.io/v1/gateways
+  gwc:   gateway.networking.k8s.io/v1/gatewayclasses
+  htr:   gateway.networking.k8s.io/v1/httproutes
+  grpr:  gateway.networking.k8s.io/v1/grpcroutes
+  tcpr:  gateway.networking.k8s.io/v1alpha2/tcproutes
+
+  # ---- Linkerd (skip if not deployed) ----
+  srv:   policy.linkerd.io/v1beta3/servers
+  sap:   policy.linkerd.io/v1beta3/serverauthorizations
+  ap-lk: policy.linkerd.io/v1beta3/authorizationpolicies
+
+  # ---- ExternalDNS / external-secrets (if used) ----
+  es:    external-secrets.io/v1beta1/externalsecrets
+  ss:    external-secrets.io/v1beta1/secretstores
+  css:   external-secrets.io/v1beta1/clustersecretstores
+
+  # ---- ApplicationSet quick jump ----
+  apps:  argoproj.io/v1alpha1/applications

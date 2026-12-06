@@ -1,0 +1,60 @@
+# Debug / ephemeral-container plugins for k9s
+#
+# Shortcut inventory:
+#   Shift-B   netshoot ephemeral container on selected pod
+#   Ctrl-B    netshoot node debug (kubectl debug node/...)
+#   Shift-I   inspect: exec `sh` into first container (fallback for shell)
+plugins:
+  netshoot-pod:
+    shortCut: Shift-B
+    confirm: false
+    description: netshoot ephemeral container (target = first container)
+    scopes:
+      - pods
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        kubectl --context $CONTEXT
+        debug -it $NAME
+        -n $NAMESPACE
+        --image=nicolaka/netshoot
+        --image-pull-policy=IfNotPresent
+        --profile=general
+        --target=$(kubectl --context $CONTEXT get pod $NAME -n $NAMESPACE -o jsonpath='{.spec.containers[0].name}')
+
+  netshoot-node:
+    shortCut: Ctrl-B
+    confirm: false
+    description: netshoot debug on node (kubectl debug node)
+    scopes:
+      - nodes
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        kubectl --context $CONTEXT
+        debug node/$NAME
+        -it
+        --image=nicolaka/netshoot
+        --image-pull-policy=IfNotPresent
+        --profile=sysadmin
+
+  fallback-shell:
+    shortCut: Shift-I
+    confirm: false
+    description: sh into first container (busybox-friendly fallback)
+    scopes:
+      - pods
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        kubectl --context $CONTEXT
+        exec -it $NAME
+        -n $NAMESPACE
+        -c $(kubectl --context $CONTEXT get pod $NAME -n $NAMESPACE -o jsonpath='{.spec.containers[0].name}')
+        -- sh

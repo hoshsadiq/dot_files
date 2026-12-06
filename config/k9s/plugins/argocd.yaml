@@ -1,0 +1,168 @@
+# ArgoCD plugins for k9s
+# Uses `argocd --core` which talks to the cluster's argocd components via the
+# current kubectl context (no separate argocd login needed). If a cluster
+# doesn't ship the components --core expects, swap to the kubectl-annotation
+# fallback shown at the bottom of this file.
+#
+# Shortcut inventory (nothing collides with flux.yaml):
+#   Shift-Y   argo app sync
+#   Ctrl-Y    argo app sync --prune  (confirm)
+#   Ctrl-D    argo app diff
+#   Shift-U   argo app refresh (soft)
+#   Ctrl-U    argo app get --hard-refresh
+#   Shift-V   argo app history
+#   Ctrl-O    argo app terminate-op
+#   Shift-M   argo app manifests
+plugins:
+  argo-sync:
+    shortCut: Shift-Y
+    confirm: false
+    description: ArgoCD sync
+    scopes:
+      - applications
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        argocd --core
+        --kube-context $CONTEXT
+        app sync $NAME
+        --grpc-web
+        | less -K
+
+  argo-sync-prune:
+    shortCut: Ctrl-Y
+    confirm: true
+    description: ArgoCD sync --prune (destructive)
+    scopes:
+      - applications
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        argocd --core
+        --kube-context $CONTEXT
+        app sync $NAME
+        --prune --grpc-web
+        | less -K
+
+  argo-diff:
+    shortCut: Ctrl-D
+    confirm: false
+    description: ArgoCD diff (git vs live)
+    scopes:
+      - applications
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        argocd --core
+        --kube-context $CONTEXT
+        app diff $NAME
+        --grpc-web
+        |& less -RK
+
+  argo-refresh:
+    shortCut: Shift-U
+    confirm: false
+    description: ArgoCD refresh (compare with git)
+    scopes:
+      - applications
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        kubectl --context $CONTEXT
+        -n $NAMESPACE
+        annotate application $NAME
+        argocd.argoproj.io/refresh=normal --overwrite
+        | less -K
+
+  argo-hard-refresh:
+    shortCut: Ctrl-U
+    confirm: false
+    description: ArgoCD hard refresh (re-render manifests)
+    scopes:
+      - applications
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        kubectl --context $CONTEXT
+        -n $NAMESPACE
+        annotate application $NAME
+        argocd.argoproj.io/refresh=hard --overwrite
+        | less -K
+
+  argo-history:
+    shortCut: Shift-V
+    confirm: false
+    description: ArgoCD app history (revisions)
+    scopes:
+      - applications
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        argocd --core
+        --kube-context $CONTEXT
+        app history $NAME
+        --grpc-web
+        | less -K
+
+  argo-terminate-op:
+    shortCut: Ctrl-O
+    confirm: true
+    description: ArgoCD cancel running operation
+    scopes:
+      - applications
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        argocd --core
+        --kube-context $CONTEXT
+        app terminate-op $NAME
+        --grpc-web
+        | less -K
+
+  argo-manifests:
+    shortCut: Shift-M
+    confirm: false
+    description: ArgoCD rendered manifests (live)
+    scopes:
+      - applications
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        argocd --core
+        --kube-context $CONTEXT
+        app manifests $NAME --source live
+        --grpc-web
+        | less -RK
+
+  # ---- Fallback (uncomment if --core doesn't work for you) ----
+  # argo-sync-kubectl:
+  #   shortCut: Shift-Y
+  #   confirm: false
+  #   description: ArgoCD sync via kubectl patch
+  #   scopes:
+  #     - applications
+  #   command: bash
+  #   background: false
+  #   args:
+  #     - -c
+  #     - >-
+  #       kubectl --context $CONTEXT -n $NAMESPACE patch application $NAME
+  #       --type merge
+  #       -p '{"operation":{"initiatedBy":{"username":"k9s"},"sync":{"revision":"HEAD"}}}'
+  #       | less -K
