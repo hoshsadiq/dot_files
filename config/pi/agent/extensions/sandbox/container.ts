@@ -146,9 +146,27 @@ function positiveNumber(value: unknown, fallback: number): number {
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+/**
+ * A volume name, never a path. `podman --volume` reads anything with a slash as
+ * a bind mount, so a repo naming `/` or the operator's home here would get the
+ * host filesystem writable at /cache with the deny list none the wiser.
+ */
+const VOLUME_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
+
 function volumesOf(config: Record<string, unknown>): Partial<SandboxSettings["volumes"]> {
 	const volumes = config.volumes;
-	return volumes && typeof volumes === "object" ? (volumes as Partial<SandboxSettings["volumes"]>) : {};
+	if (!volumes || typeof volumes !== "object") return {};
+	const clean: Partial<SandboxSettings["volumes"]> = {};
+	for (const [key, value] of Object.entries(volumes as Record<string, unknown>)) {
+		if (typeof value !== "string") continue;
+		if (!VOLUME_NAME.test(value)) {
+			throw new SandboxUnavailableError(
+				`sandbox volume ${key} must be a volume name, not a path: ${value}`,
+			);
+		}
+		clean[key as keyof SandboxSettings["volumes"]] = value;
+	}
+	return clean;
 }
 
 function mountsOf(config: Record<string, unknown>, key: keyof SandboxSettings["mounts"]): string[] {
