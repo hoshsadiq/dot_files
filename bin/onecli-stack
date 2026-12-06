@@ -44,6 +44,10 @@ QUIET="${ONECLI_STACK_QUIET:-}"
 JSON_FAILURE=""
 GATEWAY_VERSION=""
 CONTAINER=""
+AGENT_NAME=""
+VAULT_ARG=""
+REUSED=0
+GONE=0
 FAILURES=0
 LOCK_HELD=""
 
@@ -200,7 +204,8 @@ generate_env() {
 
 valid_value() {
 	case "$1" in
-	"" | *[!A-Za-z0-9._-]*) return 1 ;;
+	# A leading dash would be read as a flag by whatever it is handed to.
+	"" | -* | *[!A-Za-z0-9._-]*) return 1 ;;
 	esac
 	return 0
 }
@@ -303,7 +308,7 @@ with_lock() {
 			fail "another session has held $LOCK for ${waited}s" \
 				"rm -rf $LOCK, if nothing else is starting the stack"
 		fi
-		[ "$waited" -eq 0 ] && progress "another session is starting the stack, waiting for it"
+		[ "$waited" -eq 0 ] && progress "another session holds the stack lock, waiting for it"
 		sleep 1
 		waited=$((waited + 1))
 	done
@@ -386,22 +391,23 @@ wait_for_gateway() {
 	done
 }
 
-require_credentials() {
-	local cert
-	[ -f "$AGENT_ENV" ] || fail "missing $AGENT_ENV: this agent has no credential" "onecli connect, run where the agent runs"
-	grep -q '^export HTTPS_PROXY=' "$AGENT_ENV" || fail "$AGENT_ENV carries no HTTPS_PROXY" "onecli connect, run where the agent runs"
-	# The certificates are wherever the agent file says, not at a fixed name.
-	for cert in "$(agent_var SSL_CERT_FILE)" "$(agent_var NODE_EXTRA_CA_CERTS)"; do
-		[ -n "$cert" ] || continue
-		[ -f "$cert" ] || fail "missing $cert, which $AGENT_ENV names" "onecli connect, run where the agent runs"
-	done
-}
-
 # --noproxy, because a container created before this machine learned to exempt
 # this host sends the check itself to the gateway, which refuses it.
+# curl in a container carries the agent's own environment, because the proxy it is
+# meant to use lives in the file the connect script wrote and not in the container
+# as it was created. Without this a probe measures a path no command takes.
+container_curl() {
+	podman exec "$1" bash -c '
+		f="$HOME/.config/onecli/agent.env"
+		[ -r "$f" ] || { printf "no agent credential in %s\n" "$0" >&2; exit 1; }
+		. "$f"
+		exec curl "$@"
+	' "$1" "${@:2}"
+}
+
 sandbox_probe() {
 	local container="$1" body
-	body="$(podman exec "$container" curl -fsS --noproxy '*' -m 10 "$SANDBOX_HEALTH_URL" 2>/dev/null)" || return 1
+	body="$(container_curl "$container" -fsS --noproxy '*' -m 10 "$SANDBOX_HEALTH_URL" 2>/dev/null)" || return 1
 	printf '%s' "$body" | jq -er '.version // "unknown"' 2>/dev/null
 }
 
@@ -411,7 +417,7 @@ sandbox_probe() {
 egress_probe() {
 	local host="$1" container="$2" result code decision proxy
 	if [ -n "$container" ]; then
-		result="$(podman exec "$container" curl -sS -o /dev/null -w '%{http_code} %header{x-onecli-decision}' -m 15 "https://$host/" 2>/dev/null)" || result=""
+		result="$(container_curl "$container" -sS -o /dev/null -w '%{http_code} %header{x-onecli-decision}' -m 15 "https://$host/" 2>/dev/null)" || result=""
 	else
 		proxy="$(agent_var HTTPS_PROXY)"
 		proxy="${proxy//host.containers.internal/127.0.0.1}"
@@ -484,7 +490,6 @@ ensure() {
 		version="$(gateway_health)" || version=""
 	fi
 	[ -n "$version" ] || fail "the stack is up but the gateway does not answer $HEALTH_URL" "mise run onecli:up"
-	require_credentials
 	if [ -n "$CONTAINER" ]; then
 		progress "checking the gateway from inside $CONTAINER"
 		sandbox_probe "$CONTAINER" >/dev/null ||
@@ -502,16 +507,236 @@ locked_bring_up() {
 	stack_up
 }
 
+# --------------------------------------------------------------------- agents
+
+# One agent per sandbox container, named after it, so `onecli agents list` reads
+# like `podman ps` and revoking one sandbox leaves the others alone. Minting
+# needs the managing key, which stays here; the container only ever receives the
+# credential that one agent uses.
+
+# The api this machine runs. The CLI defaults to the hosted service, so every
+# call says which one.
+api_base() {
+	local port
+	port="$(secret_var ONECLI_API_PORT)"
+	printf 'http://127.0.0.1:%s\n' "${port:-10256}"
+}
+
+onecli_api() { ONECLI_API_HOST="$(api_base)" command onecli "$@"; }
+
+# Agents this machine can see, on one vault. Listed unscoped, the same name on
+# another vault would be matched and disconnected by a call meant for this one.
+vault_agents() {
+	onecli_api agents list --json --vault "$1" 2>/dev/null
+}
+
+# The vault a sandbox registers against: the one named, else the one this
+# machine's own agent was connected to.
+# Prints the vault, or nothing. A caller running this in a command substitution
+# has to refuse itself: `fail` prints its answer on stdout, and stdout is what the
+# substitution captures, so a refusal raised in here would reach nobody.
+vault_id() {
+	local vault="${1:-${ONECLI_STACK_VAULT:-}}"
+	[ -n "$vault" ] || vault="$(agent_var ONECLI_VAULT_ID)"
+	[ -n "$vault" ] || return 1
+	printf '%s\n' "$vault"
+}
+
+# The credential a container already holds, without it travelling: sourcing the
+# file inside the container is how the connect script and the CLI both read it.
+# A container that cannot be asked is an error, not one with no credential: read
+# as the latter, a live agent would be disconnected and minted again.
+container_agent_id() {
+	local found
+	# No file is a container with no agent. A file that is there and unusable is
+	# a container nobody can ask, which is a refusal rather than an empty answer.
+	found="$(podman exec "$1" sh -c 'f="$HOME/.config/onecli/agent.env"
+		[ -e "$f" ] || exit 0
+		[ -r "$f" ] || exit 3
+		. "$f" >/dev/null 2>&1 || exit 3
+		[ -n "${ONECLI_AGENT_ID:-}" ] || exit 3
+		printf "%s" "$ONECLI_AGENT_ID"' 2>/dev/null)" || return 1
+	printf '%s' "$found"
+}
+
+# The id of a live agent by that name on one vault, or nothing. A CLI that
+# cannot answer is an error rather than an empty list, so a caller cannot mistake
+# an unreachable vault for a vault with no agent in it.
+named_agent_id() {
+	local listing found
+	listing="$(vault_agents "$2")" || return 1
+	# An answer jq cannot read is an error: read as "no agent", it mints a twin.
+	found="$(printf '%s' "$listing" | jq -r --arg name "$1" '[.[] | select(.name == $name and .status == "active")][0].id // empty' 2>/dev/null)" ||
+		return 1
+	printf '%s' "$found"
+}
+
+# The command that fixes it by hand, quoted into a refusal or the session.
+manual_connect() {
+	printf 'onecli tokens create --vault %s --name %s --provider docker, then run its install command inside the container with ONECLI_RUNTIME=docker' "$2" "$1"
+}
+
+# The token is minted here and handed to the connect script on standard input,
+# so it is never in an argument list, a log or a file.
+connect_container_agent() {
+	local container="$1" name="$2" vault="$3" answer token url
+	answer="$(onecli_api tokens create --vault "$vault" --name "$name" --provider docker --json 2>/dev/null)" ||
+		fail "could not mint a connect token on $vault" "$(manual_connect "$name" "$vault")"
+	token="$(printf '%s' "$answer" | jq -r '.connect_token // empty' 2>/dev/null)"
+	# The first line only: an answer carrying two of them would otherwise leave a
+	# newline in the value, and a pattern that matches a prefix would still pass.
+	url="$(printf '%s' "$answer" | jq -r '.install_command // empty' 2>/dev/null | sed -n 's/^curl -fsSL \([^ ]*\).*/\1/p' | head -1)"
+	answer=""
+	[ -n "$token" ] || fail "the mint answer carried no connect token" "$(manual_connect "$name" "$vault")"
+	[ -n "$url" ] || fail "the mint answer carried no install command" "$(manual_connect "$name" "$vault")"
+	# The script is fetched by the container, so it is named by the address a
+	# container resolves. The command it came in names this machine's loopback.
+	url="$(printf '%s' "$url" | sed -E 's#//(127\.0\.0\.1|localhost)([:/])#//host.containers.internal\2#')"
+	# Whatever the answer says, only this machine's own copy of the script runs. A
+	# glob would take `http://host:10256@evil.example/x`, which curl reads as
+	# userinfo and connects to evil.example, so the host, the port and the path are
+	# each matched and nothing between them is allowed.
+	if ! [[ "$url" =~ ^https?://host\.containers\.internal:[0-9]+/[^[:space:]]*$ ]]; then
+		fail "the install command names $url, not this machine" "$(manual_connect "$name" "$vault")"
+	fi
+	# ONECLI_RUNTIME=docker, because podman writes /run/.containerenv rather than
+	# /.dockerenv: read as a server, the script would keep its api on loopback and
+	# reach nothing, then name a certificate it never fetched.
+	# The script is fetched into a variable, not piped. A pipeline reports the
+	# status of its last command, so a failed fetch leaves sh reading nothing and
+	# exiting 0, with the container looking connected and no credential in it.
+	if ! printf '%s\n' "$token" | podman exec -i --env ONECLI_RUNTIME=docker "$container" sh -c '
+		IFS= read -r token || exit 1
+		script="$(curl -fsSL "$1")" || exit 1
+		printf "%s\n" "$script" | sh -s -- "$token"
+	' pi-sbx-connect "$url"; then
+		fail "the connect script failed in $container" "$(manual_connect "$name" "$vault")"
+	fi
+	token=""
+}
+
+# A container that already holds its own agent keeps it, so a second session on
+# the same worktree joins the identity the first one made.
+register_container_agent() {
+	local container="$1" name="$2" vault="$3" held active
+	held="$(container_agent_id "$container")" ||
+		fail "could not read the credential in $container" "podman rm -f $container, then restart the pi session"
+	active="$(named_agent_id "$name" "$vault")" ||
+		fail "could not list the agents on $(api_base), so the vault was never reached" "onecli login, then run this again"
+	if [ -n "$held" ] && [ "$held" = "$active" ]; then
+		REUSED=1
+		return 0
+	fi
+	# A live agent under this name with another identity is a leftover that would
+	# otherwise fill the list with a twin nobody can tell apart. The id came back
+	# from the api, so it is checked before it reaches an argument list.
+	if [ -n "$active" ]; then
+		valid_value "$active" || fail "the api named an agent this script will not pass on: $active" "onecli agents list --vault $vault"
+		# A refused disconnect leaves the old agent beside the new one, both under
+		# this name, which is the duplicate this change exists to end.
+		onecli_api agents disconnect "$active" --yes >/dev/null 2>&1 ||
+			fail "could not disconnect the agent already named $name" "onecli agents disconnect $active --yes"
+	fi
+	progress "registering $name on vault $vault"
+	connect_container_agent "$container" "$name" "$vault"
+	# An exit code is not proof the new credential was written, and a session on
+	# the identity this one meant to replace is the failure this change removes.
+	local after
+	after="$(container_agent_id "$container")" ||
+		fail "could not read the credential in $container after connecting" "$(manual_connect "$name" "$vault")"
+	[ -n "$after" ] && [ "$after" != "$held" ] ||
+		fail "the credential in $container is still the one it had, or none" "$(manual_connect "$name" "$vault")"
+	REUSED=0
+}
+
+cmd_agent_ensure() {
+	parse_container_arg "$@"
+	resolve_urls
+	JSON_FAILURE=1
+	[ -n "$CONTAINER" ] || fail "agent-ensure needs a container" "onecli-stack agent-ensure --container <sandbox> --vault <vault id>"
+	valid_value "$CONTAINER" || fail "$CONTAINER is not a usable container name" "podman ps -a --filter label=pi-sbx.repo"
+	podman container exists "$CONTAINER" ||
+		fail "no container named $CONTAINER" "podman ps -a --filter label=pi-sbx.repo, to see the sandboxes that exist"
+	local name="${AGENT_NAME:-$CONTAINER}" vault
+	valid_value "$name" || fail "$name is not a usable agent name: letters, digits, dot, dash and underscore only"
+	# Reconcile matches an agent against the container of the same name, so a name
+	# of its own would be disconnected while its container is still running.
+	[ "$name" = "$CONTAINER" ] ||
+		fail "an agent of a sandbox is named after its container" "onecli-stack agent-ensure --container $CONTAINER, without --name"
+	vault="$(vault_id "$VAULT_ARG")" ||
+		fail "no vault to register a sandbox against" "onecli-stack agent-ensure --container <sandbox> --vault <vault id>"
+	valid_value "$vault" || fail "$vault is not a usable vault id" "onecli vaults list"
+	# Two sessions provisioning one worktree start together, and a mint is short,
+	# so one lock covers it and they cannot make two agents for one container.
+	with_lock register_container_agent "$CONTAINER" "$name" "$vault"
+	release_lock
+	jq -nc --arg name "$name" --arg container "$CONTAINER" --argjson reused "${REUSED:-0}" \
+		'{ok: true, name: $name, container: $container, reused: ($reused == 1)}'
+}
+
+# The agents to disconnect: one this machine minted, on this vault, whose
+# container is gone. It takes the same lock as registration, so a session that
+# starts while this runs is not mistaken for a ghost.
+cmd_agent_reconcile() {
+	parse_container_arg "$@"
+	resolve_urls
+	JSON_FAILURE=1
+	local vault
+	vault="$(vault_id "$VAULT_ARG")" ||
+		fail "no vault to reconcile against" "onecli-stack agent-reconcile --vault <vault id>"
+	with_lock reconcile_vault "$vault"
+	release_lock
+	jq -nc --argjson disconnected "$GONE" '{ok: true, disconnected: $disconnected}'
+}
+
+reconcile_vault() {
+	local vault="$1" live agents name id
+	GONE=0
+	live="$(podman ps -a --filter label=pi-sbx.repo --format '{{.Names}}' 2>/dev/null)" ||
+		fail "podman did not answer, so nothing is known about which sandboxes still exist" "podman machine start, then run this again"
+	agents="$(vault_agents "$vault")" ||
+		fail "could not list the agents on $vault" "onecli login, then run this again"
+	# The list is read once, so a jq that cannot parse the answer is an error rather
+	# than an empty list that reads as "nothing to do".
+	local slots
+	slots="$(printf '%s' "$agents" | jq -r '.[] | select(.name | startswith("pi-sbx-")) | [.name, .id] | @tsv')" ||
+		fail "could not read the agent list on $vault" "onecli agents list --vault $vault"
+	# Only pi-sbx-* : an agent this machine did not mint is not its to end.
+	while IFS=$'\t' read -r name id; do
+		[ -n "$name" ] || continue
+		valid_value "$name" && valid_value "$id" ||
+			fail "the api named an agent this script will not pass on: $name" "onecli agents list --vault $vault"
+		case $'\n'"$live"$'\n' in *$'\n'"$name"$'\n'*) continue ;; esac
+		progress "disconnecting $name, its container is gone"
+		onecli_api agents disconnect "$id" --yes >/dev/null 2>&1 ||
+			fail "could not disconnect $name" "onecli agents disconnect $id --yes"
+		say "disconnected $name"
+		GONE=$((GONE + 1))
+	done <<<"$slots"
+}
+
 # --------------------------------------------------------------- operator verbs
 
 # Every verb that can probe from a container takes the same flag.
 parse_container_arg() {
 	CONTAINER=""
+	AGENT_NAME=""
+	VAULT_ARG=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--container | --from-container)
 			[ $# -ge 2 ] || fail "$1 needs a container name"
 			CONTAINER="$2"
+			shift 2
+			;;
+		--name)
+			[ $# -ge 2 ] || fail "$1 needs an agent name"
+			AGENT_NAME="$2"
+			shift 2
+			;;
+		--vault)
+			[ $# -ge 2 ] || fail "$1 needs a vault"
+			VAULT_ARG="$2"
 			shift 2
 			;;
 		*) fail "unknown argument: $1" ;;
@@ -834,6 +1059,8 @@ onecli-stack: the OneCLI stack, as this machine runs it
   down [compose args]              stop the stack, keeping the vault volume
   status [--container NAME]        health from the host and from inside a sandbox
   egress [--container NAME]        fetch every host in egress-hosts.txt through the gateway
+  agent-ensure --container NAME    register one agent for a sandbox, reusing the one it holds
+  agent-reconcile [--vault ID]     disconnect pi-sbx agents whose container is gone
   version                          the pinned version and the one the gateway reports
   env                              create the secrets file and the compose symlink
   adopt                            rebuild the secrets file from the running stack
@@ -856,6 +1083,8 @@ main() {
 	down) cmd_down "$@" ;;
 	status) cmd_status "$@" ;;
 	egress) cmd_egress "$@" ;;
+	agent-ensure) cmd_agent_ensure "$@" ;;
+	agent-reconcile) cmd_agent_reconcile "$@" ;;
 	version) cmd_version "$@" ;;
 	env) cmd_env ;;
 	adopt) adopt "$@" ;;

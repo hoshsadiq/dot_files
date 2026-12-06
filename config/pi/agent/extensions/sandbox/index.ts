@@ -4,15 +4,12 @@ import {
 	createSandboxBashOperations,
 	ensureSandbox,
 	loadSandboxSettings,
-	onecliObstacle,
-	resolveOnecli,
 	SandboxUnavailableError,
-	type OneCLISetup,
-	type SandboxNames,
+	type Provisioning,
 	type SandboxSettings,
 	sandboxNames,
 } from "./container.ts";
-import { resolveStackCommand, runStack } from "./onecli-preflight.ts";
+import { agentEnsureArgs, resolveStackCommand, runStack } from "./onecli-preflight.ts";
 
 type Status = (line: string) => void;
 type Notify = (message: string, level: "warning" | "error") => void;
@@ -33,42 +30,44 @@ function seam(): string {
 	return command;
 }
 
-/**
- * The whole credential chain, settled before a container exists, because the
- * proxy environment is fixed at creation. A session with no agent file has
- * nothing to wire, and keeps its warning instead of refusing bash.
- */
-async function gatewayChain(onecli: OneCLISetup, status: Status): Promise<OneCLISetup | undefined> {
-	if (!onecli.env) return undefined;
+/** The gateway has to answer before an agent can be registered against it. */
+async function gatewayChain(status: Status): Promise<void> {
 	const result = await runStack(seam(), ["ensure"], status);
 	if (!result.ok) throw refuse(result.detail ?? "the OneCLI stack is not up", result.fix);
-	return onecli;
 }
 
-/** A created container still has to reach the gateway the environment names. */
+/**
+ * Every sandbox gets its own agent, named after its container, registered
+ * through the seam on the host. Provisioning waits on it and a rejection refuses
+ * bash, so a session never runs commands that would answer 401 later.
+ */
+function registration(vault: string, status: Status): Provisioning {
+	return {
+		register: async (names) => {
+			const result = await runStack(seam(), agentEnsureArgs(names.container, vault), status);
+			if (!result.ok) {
+				throw refuse(result.detail ?? `the agent for ${names.container} was not registered`, result.fix);
+			}
+		},
+	};
+}
+
+/**
+ * An agent outlives its container, so a ghost is cleared on the way in as well
+ * as by prune. A cleanup that fails is a warning: the session's own agent is
+ * already registered, and nobody should lose bash over somebody else's leftover.
+ */
+async function clearGhosts(vault: string, notify: Notify): Promise<void> {
+	const result = await runStack(seam(), ["agent-reconcile", "--vault", vault], () => {});
+	if (!result.ok) {
+		notify(`Sandbox agents for removed containers were not cleared: ${result.detail ?? "unknown"}`, "warning");
+	}
+}
+
+/** A created container still has to reach the gateway the agent names. */
 async function reachableFrom(container: string, status: Status): Promise<void> {
 	const result = await runStack(seam(), ["probe", "--from-container", container], status);
 	if (!result.ok) throw refuse(result.detail ?? "the gateway is unreachable", result.fix);
-}
-
-/**
- * Reusing a container keeps its old mounts and its old image, so the credential
- * path is offered only when the container can use it. Half a gateway fails in
- * ways that look like anything but a gateway.
- */
-async function announceGateway(names: SandboxNames, onecli: OneCLISetup, notify: Notify): Promise<void> {
-	if (onecli.warning) {
-		notify(`Sandbox gateway: ${onecli.warning}`, "warning");
-		return;
-	}
-	const obstacle = await onecliObstacle(names, onecli);
-	if (obstacle) {
-		notify(
-			`Sandbox gateway: ${names.container} ${obstacle}, so this session has no credential path. ` +
-				`Run \`podman rm -f ${names.container}\`, then restart pi.`,
-			"warning",
-		);
-	}
 }
 
 /**
@@ -89,8 +88,8 @@ export default function (pi: ExtensionAPI) {
 	if (settings && !settings.enabled) return;
 
 	let operations: BashOperations | undefined;
-	// One provisioning run per session, covering the credential path too. A bash
-	// call only waits on it, never restarts a container someone stopped.
+	// One provisioning run per session, covering the agent too. A bash call only
+	// waits on it, never restarts a container someone stopped.
 	let preparation: Promise<void> | undefined;
 
 	async function ready(): Promise<void> {
@@ -119,21 +118,26 @@ export default function (pi: ExtensionAPI) {
 		}
 		try {
 			const resolved = loadSandboxSettings(workspace, { projectTrusted: ctx.isProjectTrusted() });
+			if (!resolved.onecli) {
+				throw refuse("sandbox config needs onecli.vault, the vault a sandbox agent is registered against");
+			}
+			const vault = resolved.onecli.vault;
 			const names = sandboxNames(workspace, resolved);
-			const onecli = resolveOnecli(resolved);
 			operations = createSandboxBashOperations(names);
 			status(`starting ${names.container}`);
-			// The credential path is part of preparation, so a command that starts
-			// before it is settled waits rather than running unauthenticated.
+			// The agent is part of preparation, so a command that starts before it
+			// exists waits rather than running without a credential path.
 			preparation = (async () => {
-				const gateway = await gatewayChain(onecli, status);
-				const warnings = await ensureSandbox(names, resolved, gateway);
-				if (gateway) await reachableFrom(names.container, status);
+				await gatewayChain(status);
+				const warnings = await ensureSandbox(names, resolved, registration(vault, status));
+				await reachableFrom(names.container, status);
 				ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
-				for (const warning of warnings) notify(`Sandbox mount ${warning}`, "warning");
-				await announceGateway(names, gateway ?? onecli, notify);
+				for (const warning of warnings) notify(`Sandbox: ${warning}`, "warning");
 			})();
 			await preparation;
+			// After the session is usable, so a slow pass cannot hold up the first
+			// command, and a failure is only a warning.
+			void clearGhosts(vault, notify);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("error", "Sandbox: unavailable"));

@@ -3,11 +3,9 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 /**
- * The gateway has to be up before a container is created, because the proxy
- * environment is fixed at creation. Everything about how this machine runs the
- * stack lives in `bin/onecli-stack`, so this file only runs it and reads the
- * answer: no compose file, no podman output, and a cluster deployment replaces
- * that one script.
+ * Everything about how this machine runs the stack lives in `bin/onecli-stack`,
+ * so this file only runs it and reads the answer: no compose file, no podman
+ * output, and a cluster deployment replaces that one script.
  */
 export interface PreflightResult {
 	ok: boolean;
@@ -17,6 +15,16 @@ export interface PreflightResult {
 }
 
 const SEAM = "bin/onecli-stack";
+
+/**
+ * One agent per container, named after it, so `onecli agents list` and
+ * `podman ps` line up and revoking one sandbox leaves the others alone. The name
+ * is not passed: the seam takes the container's, so the two cannot drift.
+ */
+export function agentEnsureArgs(container: string, vault: string): string[] {
+	return ["agent-ensure", "--container", container, "--vault", vault];
+}
+
 // Above the seam's own worst case (lock 600s + machine 300s + stack 180s), so a
 // bounded, named failure from the seam wins over this one, which cannot name a
 // piece.
