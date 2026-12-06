@@ -11,7 +11,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allowContains, denyContains, grantedFile } from "./paths.ts";
@@ -20,6 +20,8 @@ export interface PolicyConfig {
 	denyPaths: string[];
 	denyPatterns: string[];
 	readOnlyAllow: string[];
+	/** Scratch space: read and write, because agent instructions put files there. */
+	readWriteAllow: string[];
 	globalPolicy: string;
 	projectPolicy: string;
 	logPath: string;
@@ -65,6 +67,8 @@ export interface Policy {
 	patterns: string[];
 	/** Readable from anywhere, because pi loads these into the prompt. Writes still ask. */
 	readOnlyAllow: string[];
+	/** Scratch trees, readable and writable, since that is what they are for. */
+	readWriteAllow: string[];
 	globalGrants: string[];
 	projectGrants: string[];
 	/** Files the policy itself depends on. A file tool must never change them. */
@@ -83,6 +87,11 @@ export type Verdict =
 
 export function newGrants(): Grants {
 	return { files: new Set(), dirs: new Set() };
+}
+
+/** Scratch directories are written as $TMPDIR/... in config, and differ per host. */
+export function expandTmpdir(text: string): string {
+	return text.startsWith("$TMPDIR/") ? join(tmpdir(), text.slice("$TMPDIR/".length)) : text;
 }
 
 export function expandHome(text: string): string {
@@ -172,6 +181,7 @@ export function loadConfig(path: string): PolicyConfig {
 		denyPaths: strings(raw.denyPaths, "denyPaths"),
 		denyPatterns: strings(raw.denyPatterns, "denyPatterns"),
 		readOnlyAllow: raw.readOnlyAllow === undefined ? [] : strings(raw.readOnlyAllow, "readOnlyAllow"),
+		readWriteAllow: raw.readWriteAllow === undefined ? [] : strings(raw.readWriteAllow, "readWriteAllow").map(expandTmpdir),
 		globalPolicy: absolute(raw.globalPolicy, "globalPolicy"),
 		projectPolicy: fileName(raw.projectPolicy, "projectPolicy"),
 		logPath: absolute(raw.logPath, "logPath"),
@@ -184,6 +194,7 @@ export function buildPolicy(config: PolicyConfig): Policy {
 		deny: config.denyPaths.map((label) => ({ label, path: canonicalise(label) })),
 		patterns: config.denyPatterns,
 		readOnlyAllow: config.readOnlyAllow.map((label) => canonicalise(label)),
+		readWriteAllow: config.readWriteAllow.map((label) => canonicalise(label)),
 		globalGrants: [],
 		projectGrants: [],
 		protectedPaths: [],
@@ -389,12 +400,20 @@ function subject(candidate: Candidate): string {
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 
 /**
- * Agent knowledge sits beside the repos rather than inside them, and pi already
- * loads it into the prompt, so refusing the read only breaks the session.
+ * Skills sit beside the repos rather than inside them, and pi already loads
+ * them into the prompt, so refusing the read only breaks the session.
  */
 function readOnlyAllowed(policy: Policy, candidate: Candidate): boolean {
 	if (!READ_ONLY_TOOLS.has(candidate.tool)) return false;
 	return policy.readOnlyAllow.some((root) => allowContains(root, candidate.path));
+}
+
+/**
+ * Scratch directories are for throwing things away, and the agent instructions
+ * tell a session to stage its work there, so both reading and writing pass.
+ */
+function scratchAllowed(policy: Policy, candidate: Candidate): boolean {
+	return policy.readWriteAllow.some((root) => allowContains(root, candidate.path));
 }
 
 export function decide(policy: Policy, candidate: Candidate, projectRoot: string, grants: Grants): Verdict {
@@ -406,6 +425,7 @@ export function decide(policy: Policy, candidate: Candidate, projectRoot: string
 		};
 	}
 	if (readOnlyAllowed(policy, candidate)) return { kind: "allow" };
+	if (scratchAllowed(policy, candidate)) return { kind: "allow" };
 	// A recursive tool on an ancestor of a secret reads the secret. Refusing the
 	// root keeps grep and find out of the deny list without a directory walk.
 	const own = policyVerdict(policy, candidate);

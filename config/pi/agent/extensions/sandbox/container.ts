@@ -13,6 +13,8 @@ export interface SandboxSettings {
 	pidsLimit: number;
 	volumes: { cache: string; mise: string; modules: string };
 	mounts: { readOnly: string[]; repoReadOnly: string[]; credentials: string[] };
+	/** Extra mise tools this repo wants in its sandbox, beyond its mise.toml. */
+	tools: string[];
 	onecli?: OneCLISettings;
 }
 
@@ -143,6 +145,12 @@ function mountsOf(config: Record<string, unknown>, key: keyof SandboxSettings["m
 	return Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
 }
 
+/** A top-level list of names, unlike mountsOf which reads inside `mounts`. */
+function listOf(config: Record<string, unknown>, key: string): string[] {
+	const list = config[key];
+	return Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
+}
+
 function onecliOf(defaults: Record<string, unknown>): OneCLISettings | undefined {
 	const onecli = defaults.onecli;
 	if (onecli === undefined || onecli === null) return undefined;
@@ -179,6 +187,7 @@ function buildSettings(defaults: Record<string, unknown>, override: Record<strin
 			// Credentials are never a default. Only a trusted repo may ask, by name.
 			credentials: mountsOf(override, "credentials"),
 		},
+		tools: listOf(override, "tools"),
 		onecli: onecliOf(defaults),
 	};
 }
@@ -673,12 +682,15 @@ export async function workspaceTools(names: SandboxNames): Promise<{ wanted: str
  * unresolvable pin, a private registry or an undeclared backend provider, used
  * to reject provisioning and leave the session with no way to run anything.
  */
-async function runMiseInstall(names: SandboxNames): Promise<string[]> {
+async function runMiseInstall(names: SandboxNames, extra: string[]): Promise<string[]> {
 	const { wanted, warning } = await workspaceTools(names);
 	if (warning) return [warning];
-	if (wanted.length === 0) return [];
+	// A repo may name tools its mise.toml does not, so a sandbox gets what its
+	// work needs without editing the host's shared tool pins.
+	const all = [...new Set([...wanted, ...extra])];
+	if (all.length === 0) return [];
 	const result = await podman(
-		["exec", "--workdir", names.workspace, names.container, "mise", "install", "--yes", "--", ...wanted],
+		["exec", "--workdir", names.workspace, names.container, "mise", "install", "--yes", "--", ...all],
 		30 * 60 * 1000,
 	);
 	if (result.code === 0) return [];
@@ -704,7 +716,7 @@ export async function ensureSandbox(
 				throw new SandboxUnavailableError(`podman start failed for ${names.container}: ${result.stderr.trim()}`);
 			}
 		}
-		const installWarnings = await runMiseInstall(names);
+		const installWarnings = await runMiseInstall(names, settings.tools);
 		return [...warnings, ...installWarnings];
 	});
 }
