@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+	AGENT_ENV_SETUP,
 	ensureSandbox,
 	loadSandboxSettings,
 	resolveReadOnlyMounts,
@@ -25,7 +27,7 @@ printf '%s\\n' "$*" >> "${log}"
 case "$*" in
 *"container exists"*) exit 0 ;;
 *"State.Running"*) echo true; exit 0 ;;
-*ExtraHosts*) if [ -n "\${STUB_ALIASES:-}" ]; then cat "$STUB_ALIASES"; else echo '["host.docker.internal:host-gateway"]'; fi; exit 0 ;;
+*Config.Env*) [ -z "\${STUB_SHARED_ENV:-}" ] || printf '%s\n' 'HTTPS_PROXY=http://x:oc_agent_old@host.containers.internal:10255'; exit 0 ;;
 *"mise ls"*) echo "{}"; exit 0 ;;
 esac
 exit 0
@@ -76,6 +78,18 @@ test("the agent is named after the container, which is named after the worktree"
 	assert.notEqual(args[4], "pi-sandbox");
 });
 
+// OneCLI refuses an agent name over 64 characters, so a long worktree name has to
+// be shortened before the agent, which carries the container name, can exist.
+test("a long worktree name still yields an agent name OneCLI will accept", (t) => {
+	const workspace = workspaces(t);
+	const long = "fix-the-thing-that-breaks-on-very-long-branch-names-again";
+	const names = sandboxNames(join(workspace, long), settingsWith(undefined));
+	assert.equal(names.container.length <= 64, true, `${names.container} is ${names.container.length} characters`);
+	assert.match(names.container, /^pi-sbx-[a-z0-9-]+-[0-9a-f]{8}$/);
+	const twin = sandboxNames(join(workspace, `${long}x`), settingsWith(undefined));
+	assert.notEqual(names.container, twin.container, "two long names collapsed into one container");
+});
+
 test("registration runs once the container is up and before the toolchain install", async (t) => {
 	const stub = stubPodman(t);
 	const workspace = workspaces(t);
@@ -92,14 +106,22 @@ test("registration runs once the container is up and before the toolchain instal
 	assert.match(stub.calls().join("\n"), /mise/, "the toolchain install ran once the agent existed");
 });
 
-// A container created before the alias existed cannot be given one, so the only
-// fix is a fresh container, and the refusal has to say so.
-test("a container that predates the host alias refuses, naming the replacement", async (t) => {
+// The wrapper's own text, run for real. The fixtures stub podman, so this is the
+// only place the shipped guard executes.
+test("the wrapper refuses a container that has no agent credential", (t) => {
+	const result = spawnSync("bash", ["-c", AGENT_ENV_SETUP, "pi-sbx-test"], { encoding: "utf8" });
+	assert.equal(result.status, 1, "the wrapper ran a command with no credential");
+	assert.match(result.stderr, /lost its OneCLI agent/);
+	assert.match(result.stderr, new RegExp(`podman rm -f pi-sbx-test`));
+});
+
+// A container made before this change carries the operator's own agent proxy, which
+// is the shared identity this change removes and no wrapper can take back out.
+test("a container created with the shared credential refuses, naming the replacement", async (t) => {
 	const stub = stubPodman(t);
-	process.env.STUB_ALIASES = join(workspaces(t), "aliases.json");
-	writeFileSync(process.env.STUB_ALIASES, "[]\n");
+	process.env.STUB_SHARED_ENV = "1";
 	t.after(() => {
-		delete process.env.STUB_ALIASES;
+		delete process.env.STUB_SHARED_ENV;
 	});
 	const names = sandboxNames(workspaces(t), settingsWith("vault-1"));
 	let registered = false;
@@ -109,7 +131,7 @@ test("a container that predates the host alias refuses, naming the replacement",
 		},
 	};
 	await assert.rejects(ensureSandbox(names, settingsWith("vault-1"), provisioning), (error: Error) => {
-		assert.match(error.message, /predates the host alias/);
+		assert.match(error.message, /carries the shared agent credential/);
 		assert.match(error.message, new RegExp(`podman rm -f ${names.container}`));
 		return true;
 	});

@@ -77,7 +77,7 @@ const NO_PROXY_HOSTS = "localhost,127.0.0.1,host.containers.internal,host.docker
  * has lost the file refuses, rather than running commands with no gateway.
  * `$0` is the container's name wherever this runs.
  */
-const AGENT_ENV_SETUP = `[ -r "${AGENT_ENV}" ] || {
+export const AGENT_ENV_SETUP = `[ -r "${AGENT_ENV}" ] || {
 	printf 'the sandbox lost its OneCLI agent: %s is gone. Run podman rm -f %s, then restart the pi session.\\n' "${AGENT_ENV}" "$0" >&2
 	exit 1
 }
@@ -95,6 +95,13 @@ bash -c "$2" &
 child=$!
 { wait "$child"; } 2>/dev/null
 exit $?`;
+/**
+ * OneCLI refuses an agent name over 64 characters, and the agent is named after
+ * the container, so the container name has to fit too. `pi-sbx-` and the eight
+ * hash characters take sixteen of the sixty-four.
+ */
+const SLUG_MAX = 48;
+
 /** The operator's own scripts, mounted read-only so `wt` and the rest exist here. */
 const DOTFILES_BIN = `${CONTAINER_HOME}/dot_files/bin`;
 
@@ -272,7 +279,12 @@ export function sandboxNames(workspace: string, settings: SandboxSettings): Sand
 	const slug = basename(absolute)
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-|-$/g, "");
+		.replace(/^-|-$/g, "")
+		.slice(0, SLUG_MAX)
+		.replace(/-$/, "");
+	// The hash keeps two workspaces with one truncated slug apart, so the name is
+	// still unique. Only a workspace whose basename is over the budget changes
+	// name because of this, and its old container is simply never reached again.
 	const repo = `${slug}-${createHash("sha256").update(absolute).digest("hex").slice(0, 8)}`;
 	return {
 		workspace: absolute,
@@ -528,14 +540,21 @@ async function containerStatus(name: string): Promise<string> {
 }
 
 /**
- * The connect script reaches this machine as host.docker.internal, and a
- * container created before that alias existed carries its own hosts file, which
- * only a fresh container can replace.
+ * A container created before this change carries the operator's own agent's
+ * proxy in the environment it was made with. That is the shared identity this
+ * change removes, and no wrapper can take it back out of /proc/1/environ.
  */
 export async function agentObstacle(names: SandboxNames): Promise<string | undefined> {
-	const result = await podman(["container", "inspect", "--format", "{{json .HostConfig.ExtraHosts}}", names.container]);
-	if (result.code !== 0) return "could not be inspected, so its agent cannot be reached";
-	return result.stdout.includes("host.docker.internal") ? undefined : "predates the host alias its agent connects through";
+	const result = await podman([
+		"container",
+		"inspect",
+		"--format",
+		"{{range .Config.Env}}{{println .}}{{end}}",
+		names.container,
+	]);
+	if (result.code !== 0) return "could not be inspected, so what it was created with is unknown";
+	const carried = result.stdout.split("\n").some((line) => /^(?:HTTPS?_PROXY|https?_proxy)=/.test(line));
+	return carried ? "carries the shared agent credential it was created with" : undefined;
 }
 
 export async function createContainer(names: SandboxNames, settings: SandboxSettings): Promise<string[]> {
@@ -575,9 +594,9 @@ export async function createContainer(names: SandboxNames, settings: SandboxSett
 		`pi-sbx.repo=${names.repo}`,
 		"--label",
 		`pi-sbx.workspace=${names.workspace}`,
-		// The connect script hard-codes this machine's loopback and rewrites it
-		// only when the container can resolve this name, which is how the agent
-		// is given the api it came from.
+		// The connect script hard-codes this machine's loopback and rewrites it only
+		// when the container resolves this name. Podman writes it already, and the
+		// flag keeps it true on a daemon that does not.
 		"--add-host",
 		"host.docker.internal:host-gateway",
 		"--volume",

@@ -52,6 +52,18 @@ function registration(vault: string, status: Status): Provisioning {
 	};
 }
 
+/**
+ * An agent outlives its container, so a ghost is cleared on the way in as well
+ * as by prune. A cleanup that fails is a warning: the session's own agent is
+ * already registered, and nobody should lose bash over somebody else's leftover.
+ */
+async function clearGhosts(vault: string, notify: Notify): Promise<void> {
+	const result = await runStack(seam(), ["agent-reconcile", "--vault", vault], () => {});
+	if (!result.ok) {
+		notify(`Sandbox agents for removed containers were not cleared: ${result.detail ?? "unknown"}`, "warning");
+	}
+}
+
 /** A created container still has to reach the gateway the agent names. */
 async function reachableFrom(container: string, status: Status): Promise<void> {
 	const result = await runStack(seam(), ["probe", "--from-container", container], status);
@@ -119,8 +131,9 @@ export default function (pi: ExtensionAPI) {
 				await gatewayChain(status);
 				const warnings = await ensureSandbox(names, resolved, registration(vault, status));
 				await reachableFrom(names.container, status);
+				await clearGhosts(vault, notify);
 				ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
-				for (const warning of warnings) notify(`Sandbox mount ${warning}`, "warning");
+				for (const warning of warnings) notify(`Sandbox: ${warning}`, "warning");
 			})();
 			await preparation;
 		} catch (error) {
