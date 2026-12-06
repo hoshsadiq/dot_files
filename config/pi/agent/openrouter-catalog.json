@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "ttlHours": 12,
+  "requireZdr": true,
+  "probe": true,
+  "probeConcurrency": 4,
+  "excludeProviders": [],
+  "includeVariants": false,
+  "includeImageOutput": false,
+  "maxEntries": 0
+}

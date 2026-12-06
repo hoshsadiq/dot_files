@@ -1,0 +1,621 @@
+#!/usr/bin/env bash
+# fx — currency conversion for the Vorssaint Command Bar and the terminal.
+# The bar passes the whole query as one argument and kills the process after
+# 5s, so all network work is bounded by FX_BUDGET. Run `fx --help` for usage.
+
+set -euo pipefail
+
+VERSION=2.0.0
+
+FX_HOME_DEFAULT=GBP
+FX_TTL_DEFAULT=43200
+FX_TIMEOUT_DEFAULT=2
+FX_BUDGET_DEFAULT=4
+FX_PROVIDERS_DEFAULT=er-api,fawazahmed0,frankfurter,coinbase
+FX_DOLLAR_DEFAULT=USD
+
+# Longest symbols first so S$ is matched before $.
+SYMBOL_ORDER=()
+
+JSON=0
+LIST=0
+OFFLINE=0
+AMOUNT=""
+FROM=""
+TARGETS=()
+PROVIDERS=()
+CACHE_DIR=""
+TTL=0
+TIMEOUT=0
+BUDGET=0
+DEADLINE=0
+LOCK_PATH=""
+
+# Global associative arrays are the one thing we need that macOS's /bin/bash 3.2
+# lacks, and the Command Bar may resolve that instead of a newer bash. Rather
+# than carry 3.2 workarounds, probe for the feature and re-exec a bash that has
+# it when we can find one.
+ensure_bash4() {
+  if ( declare -gA _fx_probe=() ) 2>/dev/null; then return 0; fi
+
+  local candidate newer=""
+  for candidate in \
+    "${FX_BASH:-}" \
+    "$(command -v bash 2>/dev/null)" \
+    /opt/homebrew/bin/bash \
+    /usr/local/bin/bash \
+    /opt/homebrew/opt/bash/bin/bash \
+    /usr/local/opt/bash/bin/bash \
+    "$HOME"/.local/share/mise/installs/bash/*/bin/bash \
+    /run/current-system/sw/bin/bash \
+    /nix/var/nix/profiles/default/bin/bash
+  do
+    [ -n "$candidate" ] || continue
+    [ -x "$candidate" ] || continue
+    if "$candidate" -c 'declare -gA _fx_probe=()' 2>/dev/null; then
+      newer="$candidate"
+      break
+    fi
+  done
+
+  if [ -z "$newer" ]; then
+    printf 'fx needs a bash with associative arrays (this is %s). Set FX_BASH to a newer bash.\n' "$BASH_VERSION" >&2
+    exit 1
+  fi
+
+  local script="$0"
+  if [ ! -r "$script" ]; then
+    script=$(command -v "$0" 2>/dev/null) || script="$0"
+  fi
+  exec "$newer" "$script" "$@"
+}
+
+init_symbols() {
+  SYMBOL_ORDER=(
+    'S$' 'A$' 'C$' 'HK$' 'NZ$' 'NT$' 'R$' 'RM' 'Rs' 'zł' 'Kč' 'Ft' 'лв' 'lei' 'Rp'
+    '$' '€' '£' '¥' '₹' '₩' '₽' '₺' '₫' '฿' '₴' '₦' '₱' '₪' '₡' '₲' '₵' '₸' '₼' '₾' '₿'
+  )
+  declare -gA SYMBOLS=(
+    ['$']=USD ['€']=EUR ['£']=GBP ['¥']=JPY ['₹']=INR ['₩']=KRW ['₽']=RUB
+    ['₺']=TRY ['₫']=VND ['฿']=THB ['₴']=UAH ['₦']=NGN ['₱']=PHP ['₪']=ILS
+    ['₡']=CRC ['₲']=PYG ['₵']=GHS ['₸']=KZT ['₼']=AZN ['₾']=GEL ['₿']=BTC
+    ['zł']=PLN ['Kč']=CZK ['Ft']=HUF ['лв']=BGN ['lei']=RON ['Rp']=IDR ['RM']=MYR
+    ['S$']=SGD ['A$']=AUD ['C$']=CAD ['HK$']=HKD ['NZ$']=NZD ['NT$']=TWD
+    ['R$']=BRL ['Rs']=INR
+  )
+}
+
+# Errors go to stdout so the Command Bar shows them instead of staying silent.
+fail() {
+  if (( JSON )); then
+    jq -nc --arg e "$*" '{error: $e}'
+  else
+    printf '%s\n' "$*"
+  fi
+  exit 1
+}
+
+lowercase() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+uppercase() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
+
+remaining_seconds() {
+  local rem=$(( DEADLINE - SECONDS ))
+  if (( rem <= 0 )); then printf '0'; return; fi
+  printf '%s' "$rem"
+}
+
+print_help() {
+  cat <<'EOF'
+fx — convert currencies.
+
+Usage:
+  fx <amount> <from> <to> [to...]   e.g. fx 100 MYR CNY
+  fx <amount> <from>                convert to FX_HOME (default GBP)
+  fx <from> <to>                    amount defaults to 1
+  fx <amount> <currency>            e.g. fx 500 USD
+  fx list                           list currencies the first provider knows
+  fx --json ...                     machine-readable output
+
+Amounts accept commas and k/m/bn suffixes (1.5k, 2m, 3bn).
+Currencies accept ISO codes (MYR) or symbols ($, €, £, RM, S$, ...).
+
+Environment:
+  FX_HOME       target when only one currency is given (default GBP)
+  FX_TTL        cache lifetime in seconds (default 43200 = 12h)
+  FX_TIMEOUT    per-request timeout in seconds (default 2)
+  FX_BUDGET     total network budget in seconds (default 4)
+  FX_PROVIDERS  comma-separated provider order
+  FX_CACHE_DIR  cache directory (default $XDG_CACHE_HOME/fx)
+  FX_OFFLINE    set to skip the network and use the cache only
+  FX_DOLLAR     currency for the bare $ symbol (default USD)
+EOF
+}
+
+require_tools() {
+  local tool
+  for tool in curl jq awk; do
+    command -v "$tool" >/dev/null 2>&1 || fail "fx needs '$tool' on PATH."
+  done
+}
+
+# Precedence is environment > config file > built-in default.
+load_config() {
+  local cfg="${FX_CONFIG:-$HOME/.config/fx/config}"
+  [ -r "$cfg" ] || return 0
+
+  local -A saved=()
+  local v
+  for v in FX_HOME FX_TTL FX_TIMEOUT FX_BUDGET FX_PROVIDERS FX_CACHE_DIR FX_OFFLINE FX_DOLLAR; do
+    if [ -n "${!v+x}" ]; then saved[$v]="${!v}"; fi
+  done
+
+  # shellcheck source=/dev/null
+  . "$cfg"
+
+  for v in "${!saved[@]}"; do printf -v "$v" '%s' "${saved[$v]}"; done
+}
+
+apply_defaults() {
+  : "${FX_HOME:=$FX_HOME_DEFAULT}"
+  : "${FX_TTL:=$FX_TTL_DEFAULT}"
+  : "${FX_TIMEOUT:=$FX_TIMEOUT_DEFAULT}"
+  : "${FX_BUDGET:=$FX_BUDGET_DEFAULT}"
+  : "${FX_PROVIDERS:=$FX_PROVIDERS_DEFAULT}"
+  : "${FX_CACHE_DIR:=${XDG_CACHE_HOME:-$HOME/.cache}/fx}"
+  : "${FX_DOLLAR:=$FX_DOLLAR_DEFAULT}"
+
+  CACHE_DIR="$FX_CACHE_DIR"
+  TTL="$FX_TTL"
+  TIMEOUT="$FX_TIMEOUT"
+  BUDGET="$FX_BUDGET"
+  SYMBOLS['$']="$FX_DOLLAR"
+
+  IFS=',' read -r -a PROVIDERS <<< "$FX_PROVIDERS"
+
+  if [ -n "${FX_OFFLINE:-}" ]; then OFFLINE=1; fi
+}
+
+is_number() {
+  [[ "$1" =~ ^[0-9]+([.,][0-9]+)*([kKmM]|[bB][nN]?)?$ ]]
+}
+
+parse_amount() {
+  local raw="$1" mult=1
+  case "$raw" in
+    *[bB][nN]) mult=1000000000; raw="${raw%??}" ;;
+    *[kK])     mult=1000;       raw="${raw%?}" ;;
+    *[mM])     mult=1000000;    raw="${raw%?}" ;;
+    *[bB])     mult=1000000000; raw="${raw%?}" ;;
+  esac
+  raw="${raw//,/}"
+  [[ "$raw" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+  awk -v v="$raw" -v m="$mult" 'BEGIN { printf "%.10g\n", v * m }'
+}
+
+resolve_currency() {
+  local tok="$1"
+  if [[ "$tok" =~ ^[A-Za-z]{3}$ ]]; then uppercase "$tok"; return 0; fi
+  if [ -n "${SYMBOLS[$tok]+x}" ]; then printf '%s' "${SYMBOLS[$tok]}"; return 0; fi
+  return 1
+}
+
+# Splits a token like "4$", "$4", "100MYR" or "MYR100" into amount and currency.
+normalize_token() {
+  local tok="$1" sym rest
+  for sym in "${SYMBOL_ORDER[@]}"; do
+    if [[ "$tok" == "$sym"* && "$tok" != "$sym" ]]; then
+      rest="${tok#"$sym"}"
+      if is_number "$rest"; then printf '%s %s\n' "$rest" "${SYMBOLS[$sym]}"; return 0; fi
+    fi
+  done
+  for sym in "${SYMBOL_ORDER[@]}"; do
+    if [[ "$tok" == *"$sym" && "$tok" != "$sym" ]]; then
+      rest="${tok%"$sym"}"
+      if is_number "$rest"; then printf '%s %s\n' "$rest" "${SYMBOLS[$sym]}"; return 0; fi
+    fi
+  done
+  if [[ "$tok" =~ ^([0-9][0-9.,]*)([A-Za-z]{3})$ ]]; then
+    printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; return 0
+  fi
+  if [[ "$tok" =~ ^([A-Za-z]{3})([0-9][0-9.,]*)$ ]]; then
+    printf '%s %s\n' "${BASH_REMATCH[2]}" "${BASH_REMATCH[1]}"; return 0
+  fi
+  printf '%s\n' "$tok"
+}
+
+parse_input() {
+  local input="$1"
+  local -a raw=()
+  read -r -a raw <<< "$input"
+
+  local -a tokens=()
+  local t lower
+  for t in "${raw[@]}"; do
+    case "$t" in
+      --json) JSON=1; continue ;;
+      -h|--help) print_help; exit 0 ;;
+      --version|-V) printf 'fx %s\n' "$VERSION"; exit 0 ;;
+      list) LIST=1; continue ;;
+    esac
+    lower=$(lowercase "$t")
+    if [[ "$lower" =~ ^(to|in|into|as)$ || "$t" == "->" || "$t" == "=>" || "$t" == "=" || "$t" == "→" ]]; then
+      continue
+    fi
+    local -a split=()
+    read -r -a split <<< "$(normalize_token "$t")"
+    tokens+=("${split[@]}")
+  done
+
+  local -a currencies=()
+  local amount_seen=0 code
+  for t in "${tokens[@]}"; do
+    if is_number "$t"; then
+      if (( amount_seen )); then fail "More than one amount given."; fi
+      if ! AMOUNT=$(parse_amount "$t"); then fail "Invalid amount: $t"; fi
+      amount_seen=1
+    elif code=$(resolve_currency "$t"); then
+      currencies+=("$code")
+    else
+      fail "Don't understand '$t'. Try: fx 100 MYR CNY"
+    fi
+  done
+
+  if (( LIST )); then return 0; fi
+  if [ -z "$input" ]; then print_help; exit 0; fi
+  if (( ${#currencies[@]} == 0 )); then
+    printf 'No currency given.\n\n'
+    print_help
+    exit 1
+  fi
+
+  FROM="${currencies[0]}"
+  if (( ${#currencies[@]} == 1 )); then
+    TARGETS=("$FX_HOME")
+  else
+    TARGETS=("${currencies[@]:1}")
+  fi
+  if [ -z "$AMOUNT" ]; then AMOUNT=1; fi
+}
+
+cache_file() { printf '%s/rates-%s.json' "$CACHE_DIR" "$1"; }
+
+read_cache() {
+  local base="$1" file
+  file=$(cache_file "$base")
+  if [ -r "$file" ] && jq -e . "$file" >/dev/null 2>&1; then
+    cat "$file"
+  else
+    printf '{"fetched":0,"base":"%s","rates":{}}\n' "$base"
+  fi
+}
+
+cache_age_seconds() {
+  local base="$1" file fetched
+  file=$(cache_file "$base")
+  [ -r "$file" ] || { printf '%s' -1; return; }
+  fetched=$(jq -r '.fetched // 0' "$file" 2>/dev/null) || fetched=0
+  printf '%s' "$(( $(date +%s) - fetched ))"
+}
+
+cache_has_targets() {
+  local cache="$1"; shift
+  local t
+  for t in "$@"; do
+    jq -e --arg t "$t" '.rates[$t] != null' <<< "$cache" >/dev/null || return 1
+  done
+  return 0
+}
+
+write_cache() {
+  local base="$1" json="$2" file tmp
+  file=$(cache_file "$base")
+  tmp=$(mktemp "$CACHE_DIR/.rates-$base.XXXXXX")
+  printf '%s\n' "$json" > "$tmp"
+  mv "$tmp" "$file"
+}
+
+# Adds a provider's rates under the existing ones, so the first provider wins.
+merge_table() {
+  jq -nc --argjson cache "$1" --argjson table "$2" --arg provider "$3" '
+    ($cache.rates // {}) as $existing
+    | ($table.rates // {})
+    | to_entries
+    | map({ key: .key, value: { rate: .value, provider: $provider, date: $table.date } })
+    | from_entries
+    | . + $existing
+    | { fetched: $cache.fetched, base: $cache.base, rates: . }
+  '
+}
+
+acquire_lock() {
+  local lock="$1" waited=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    if [ -n "$(find "$lock" -mmin +1 2>/dev/null)" ]; then
+      rm -rf "$lock"
+      continue
+    fi
+    sleep 0.2
+    waited=$(( waited + 1 ))
+    if (( waited >= 5 )); then return 1; fi
+  done
+  return 0
+}
+
+release_lock() { rm -rf "$1"; }
+
+cleanup() {
+  if [ -n "$LOCK_PATH" ]; then rm -rf "$LOCK_PATH"; fi
+}
+
+http_get() {
+  curl -fsS --max-time "$2" --retry 0 "$1" 2>/dev/null
+}
+
+provider_er_api() {
+  local base="$1" timeout="$2" body
+  body=$(http_get "https://open.er-api.com/v6/latest/$base" "$timeout") || return 1
+  jq -e '.result == "success"' <<< "$body" >/dev/null || return 1
+  jq -c '{ date: (.time_last_update_unix | todate | .[0:10]), base: .base_code, rates: .rates }' <<< "$body"
+}
+
+provider_fawazahmed0() {
+  local base="$1" timeout="$2" body lower
+  lower=$(lowercase "$base")
+  body=$(http_get "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/$lower.json" "$timeout") || return 1
+  jq -e --arg b "$lower" '.[$b] != null' <<< "$body" >/dev/null || return 1
+  jq -c --arg b "$lower" \
+    '{ date: .date, base: ($b | ascii_upcase), rates: (.[$b] | with_entries(.key |= ascii_upcase)) }' <<< "$body"
+}
+
+provider_frankfurter() {
+  local base="$1" timeout="$2" body
+  body=$(http_get "https://api.frankfurter.dev/v1/latest?base=$base" "$timeout") || return 1
+  jq -e '.rates != null' <<< "$body" >/dev/null || return 1
+  jq -c '{ date: .date, base: .base, rates: .rates }' <<< "$body"
+}
+
+provider_coinbase() {
+  local base="$1" timeout="$2" body
+  body=$(http_get "https://api.coinbase.com/v2/exchange-rates?currency=$base" "$timeout") || return 1
+  jq -e '.data.rates != null' <<< "$body" >/dev/null || return 1
+  jq -c '
+    {
+      date: (now | todate | .[0:10]),
+      base: .data.currency,
+      rates: (.data.rates | to_entries | map({ key: .key, value: (.value | tonumber?) }) | from_entries)
+    }
+  ' <<< "$body"
+}
+
+fetch_provider() {
+  local provider="$1" base="$2" timeout="$3"
+  case "$provider" in
+    er-api)      provider_er_api "$base" "$timeout" ;;
+    fawazahmed0) provider_fawazahmed0 "$base" "$timeout" ;;
+    frankfurter) provider_frankfurter "$base" "$timeout" ;;
+    coinbase)    provider_coinbase "$base" "$timeout" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Walks the provider list until every target is covered or the budget runs out.
+refresh_rates() {
+  local base="$1" cache="$2"; shift 2
+  local -a targets=("$@")
+  local provider table t fetched_any=0
+
+  for provider in "${PROVIDERS[@]}"; do
+    if cache_has_targets "$cache" "${targets[@]}"; then break; fi
+    t=$(remaining_seconds)
+    if (( t <= 0 )); then break; fi
+    if (( t > TIMEOUT )); then t=$TIMEOUT; fi
+    if table=$(fetch_provider "$provider" "$base" "$t"); then
+      cache=$(merge_table "$cache" "$table" "$provider")
+      fetched_any=1
+    fi
+  done
+
+  if (( fetched_any )); then
+    cache=$(jq -c --argjson now "$(date +%s)" '.fetched = $now' <<< "$cache")
+    write_cache "$base" "$cache"
+  fi
+  printf '%s' "$cache"
+}
+
+fetch_rates() {
+  local base="$1"; shift
+  local -a targets=("$@")
+  local cache age fresh=0
+
+  cache=$(read_cache "$base")
+
+  if (( OFFLINE )); then printf '%s' "$cache"; return 0; fi
+
+  age=$(cache_age_seconds "$base")
+  if (( age >= 0 && age < TTL )); then fresh=1; fi
+  if (( fresh )) && cache_has_targets "$cache" "${targets[@]}"; then
+    printf '%s' "$cache"; return 0
+  fi
+
+  local lock
+  lock=$(cache_file "$base").lock
+  if acquire_lock "$lock"; then
+    LOCK_PATH="$lock"
+    cache=$(refresh_rates "$base" "$cache" "${targets[@]}")
+    release_lock "$lock"
+    LOCK_PATH=""
+  fi
+  printf '%s' "$cache"
+}
+
+convert() {
+  local cache="$1" amount="$2" from="$3" to="$4"
+  if [ "$from" = "$to" ]; then
+    jq -nc --argjson a "$amount" --arg t "$to" \
+      '{ to: $t, rate: 1, value: $a, inverse: 1, provider: "identity", date: (now | todate | .[0:10]) }'
+    return 0
+  fi
+  jq -nc --argjson cache "$cache" --argjson a "$amount" --arg t "$to" '
+    ($cache.rates[$t]) as $r
+    | if $r == null then null
+      else { to: $t, rate: $r.rate, value: ($a * $r.rate), inverse: (1 / $r.rate), provider: $r.provider, date: $r.date }
+      end
+  '
+}
+
+fmt_number() {
+  awk -v v="$1" -v mode="$2" '
+    function group(s,   out) {
+      out = ""
+      while (length(s) > 3) { out = "," substr(s, length(s) - 2) out; s = substr(s, 1, length(s) - 3) }
+      return s out
+    }
+    function trim(f, min,   n) {
+      sub(/0+$/, "", f)
+      n = length(f)
+      while (n < min) { f = f "0"; n++ }
+      return f
+    }
+    BEGIN {
+      neg = (v < 0); a = neg ? -v : v
+      if (mode == "rate") {
+        if (a >= 0.01) p = 4; else if (a >= 0.0001) p = 6; else p = 8
+      } else {
+        if (a >= 1) p = 2; else if (a >= 0.01) p = 4; else if (a >= 0.0001) p = 6; else p = 8
+      }
+      s = sprintf("%." p "f", a)
+      n = split(s, parts, ".")
+      intpart = parts[1]
+      frac = (n > 1) ? parts[2] : ""
+      if (mode == "input") frac = trim(frac, 0)
+      else if (p > 2) frac = trim(frac, 2)
+      out = group(intpart)
+      if (frac != "") out = out "." frac
+      if (neg) out = "-" out
+      print out
+    }'
+}
+
+fmt_date() {
+  local d="$1"
+  if [ -z "$d" ] || [ "$d" = "null" ]; then printf ''; return; fi
+  awk -v d="$d" 'BEGIN {
+    split(d, p, "-")
+    if (p[1] == "") { print d; exit }
+    split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", mn, " ")
+    printf "%s %s %s", p[3], mn[p[2] + 0], p[1]
+  }'
+}
+
+age_label() {
+  local age="$1" offline="$2" human
+  if (( age < 0 )); then printf ''; return; fi
+  if (( age >= 86400 )); then human="$(( age / 86400 ))d"
+  elif (( age >= 3600 )); then human="$(( age / 3600 ))h"
+  else human="$(( age / 60 ))m"; fi
+  if (( offline )); then printf ' · offline, cached %s ago' "$human"
+  elif (( age >= 86400 )); then printf ' · cached %s ago' "$human"
+  fi
+}
+
+print_human() {
+  local age="$1" offline="$2" amount="$3" from="$4"; shift 4
+  local label entry to rate value inverse provider date first=1
+  label=$(age_label "$age" "$offline")
+  for entry in "$@"; do
+    (( first )) || printf '\n'
+    first=0
+    to=$(jq -r '.to' <<< "$entry")
+    rate=$(jq -r '.rate' <<< "$entry")
+    value=$(jq -r '.value' <<< "$entry")
+    inverse=$(jq -r '.inverse' <<< "$entry")
+    provider=$(jq -r '.provider' <<< "$entry")
+    date=$(jq -r '.date' <<< "$entry")
+    printf '%s %s = %s %s\n' "$(fmt_number "$amount" input)" "$from" "$(fmt_number "$value" value)" "$to"
+    printf '1 %s = %s %s\n' "$to" "$(fmt_number "$inverse" value)" "$from"
+    printf '%s %s/%s · %s · %s%s\n' "$(fmt_number "$rate" rate)" "$to" "$from" "$provider" "$(fmt_date "$date")" "$label"
+  done
+}
+
+print_json() {
+  local age="$1" offline="$2" amount="$3" from="$4"; shift 4
+  local results
+  results=$(printf '%s\n' "$@" | jq -s '.')
+  jq -nc \
+    --argjson amount "$amount" \
+    --arg from "$from" \
+    --argjson age "$age" \
+    --argjson offline "$offline" \
+    --argjson results "$results" \
+    '{ amount: $amount, from: $from, results: $results, cache_age_seconds: $age, offline: ($offline == 1) }'
+}
+
+list_currencies() {
+  local provider table t
+  for provider in "${PROVIDERS[@]}"; do
+    t=$(remaining_seconds)
+    if (( t <= 0 )); then break; fi
+    if (( t > TIMEOUT )); then t=$TIMEOUT; fi
+    if table=$(fetch_provider "$provider" "$FX_HOME" "$t"); then
+      jq -r '.rates | keys | join(" ")' <<< "$table"
+      return 0
+    fi
+  done
+  fail "Could not fetch the currency list."
+}
+
+main() {
+  ensure_bash4 "$@"
+  init_symbols
+  load_config
+  apply_defaults
+  require_tools
+  trap cleanup EXIT
+
+  DEADLINE=$(( SECONDS + BUDGET ))
+  mkdir -p "$CACHE_DIR"
+
+  parse_input "$*"
+
+  if (( LIST )); then
+    list_currencies
+    exit 0
+  fi
+
+  local cache age offline=0
+  cache=$(fetch_rates "$FROM" "${TARGETS[@]}")
+  age=$(cache_age_seconds "$FROM")
+  if (( OFFLINE )); then offline=1; fi
+
+  local -a results=() missing=()
+  local t result
+  for t in "${TARGETS[@]}"; do
+    result=$(convert "$cache" "$AMOUNT" "$FROM" "$t")
+    if [ "$result" = "null" ]; then
+      missing+=("$t")
+    else
+      results+=("$result")
+    fi
+  done
+
+  if (( ${#results[@]} == 0 )); then
+    if (( offline )); then
+      fail "Offline, and nothing cached for $FROM → ${TARGETS[*]}."
+    else
+      fail "No rate for $FROM → ${TARGETS[*]}."
+    fi
+  fi
+
+  if (( JSON )); then
+    print_json "$age" "$offline" "$AMOUNT" "$FROM" "${results[@]}"
+  else
+    print_human "$age" "$offline" "$AMOUNT" "$FROM" "${results[@]}"
+  fi
+
+  if (( ${#missing[@]} > 0 )); then
+    printf 'No rate for: %s\n' "${missing[*]}"
+    exit 1
+  fi
+}
+
+main "$@"

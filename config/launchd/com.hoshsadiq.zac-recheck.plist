@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.hoshsadiq.zac-recheck</string>
+
+    <!-- The watcher dispatches the appearance once at load, but a login session
+         settles a few seconds later and its final appearance does not always
+         come with a change notification. Without this second dispatch the cache
+         keeps whatever the login window reported, and every consumer follows
+         it. Runs once per login and exits. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>__RECHECK__</string>
+        <string>__WATCHER__</string>
+    </array>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>__AGENT_PATH__</string>
+        <key>ZAC_DISPATCH</key>
+        <string>__DISPATCH__</string>
+        <key>ZAC_IO_CMD</key>
+        <string>__IO_CMD__</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <false/>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>StandardOutPath</key>
+    <string>__LOG_DIR__/zac-recheck.log</string>
+    <key>StandardErrorPath</key>
+    <string>__LOG_DIR__/zac-recheck.log</string>
+</dict>
+</plist>

@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# gp - toggle Palo Alto GlobalProtect on/off.
+#
+# The GUI agent plist sets KeepAlive=true, so launchd respawns the app
+# on quit, and the PanGPS system daemon keeps the tunnel up even with no
+# GUI running. This strips KeepAlive (re-applied every run; GP updates
+# rewrite the plist) and bootouts/bootstraps both jobs.
+#
+# Usage: sudo gp on|off
+
+PANGPA_PLIST="/Library/LaunchAgents/com.paloaltonetworks.gp.pangpa.plist"
+PANGPA_LABEL="com.paloaltonetworks.gp.pangpa"
+PANGPS_PLIST="/Library/LaunchDaemons/com.paloaltonetworks.gp.pangpsd.plist"
+PANGPS_LABEL="com.paloaltonetworks.gp.pangpsd"
+
+patch_plist() {
+  if /usr/libexec/PlistBuddy -c "Print :KeepAlive" "$PANGPA_PLIST" &>/dev/null; then
+    /usr/libexec/PlistBuddy -c "Delete :KeepAlive" "$PANGPA_PLIST"
+    echo "patched: removed KeepAlive from $PANGPA_PLIST"
+  fi
+}
+
+gui_loaded() { launchctl print "gui/$SUDO_UID/$PANGPA_LABEL" &>/dev/null; }
+sys_loaded() { launchctl print "system/$PANGPS_LABEL" &>/dev/null; }
+
+gp_off() {
+  patch_plist
+  if gui_loaded; then
+    launchctl bootout "gui/$SUDO_UID/$PANGPA_LABEL"
+  fi
+  if sys_loaded; then
+    launchctl bootout "system/$PANGPS_LABEL"
+  fi
+  echo "GlobalProtect is off (GUI quit, tunnel down). 'sudo gp on' to restart."
+}
+
+gp_on() {
+  patch_plist
+  # kickstart -k reuses the cached job definition; only bootstrap re-reads the plist.
+  if sys_loaded; then
+    launchctl kickstart -k "system/$PANGPS_LABEL"
+  else
+    launchctl bootstrap system "$PANGPS_PLIST"
+  fi
+  if gui_loaded; then
+    launchctl kickstart -k "gui/$SUDO_UID/$PANGPA_LABEL"
+  else
+    launchctl bootstrap "gui/$SUDO_UID" "$PANGPA_PLIST"
+  fi
+  echo "GlobalProtect is on."
+}
+
+usage() {
+  cat <<'EOF'
+gp - toggle Palo Alto GlobalProtect on/off
+
+Usage: sudo gp on|off
+
+  on    start the VPN service and GUI
+  off   quit the GUI and tear down the tunnel
+  help  show this message
+
+Both commands strip KeepAlive from the GUI agent plist before acting, so
+the app stays quit. GP updates rewrite the plist; the patch re-applies on
+every run.
+EOF
+}
+
+main() {
+  if [[ " $* " == *" -h "* || " $* " == *" --help "* ]]; then
+    usage
+    exit 0
+  fi
+
+  if [[ $# -gt 1 ]]; then
+    usage >&2
+    exit 64
+  fi
+
+  case "${1:-}" in
+  on | off) ;;
+  *)
+    usage >&2
+    exit 64
+    ;;
+  esac
+
+  if [[ $EUID -ne 0 ]]; then
+    echo "error: must run as root (sudo gp $1)" >&2
+    exit 1
+  fi
+  if [[ -z "${SUDO_UID:-}" ]]; then
+    echo "error: run via sudo from your user session, not a root shell" >&2
+    exit 1
+  fi
+
+  if [[ $1 == off ]]; then
+    gp_off
+  else
+    gp_on
+  fi
+}
+
+main "$@"

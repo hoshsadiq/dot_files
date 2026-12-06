@@ -1,0 +1,110 @@
+# Inspection / read-only plugins for k9s
+#
+# Shortcut inventory (does not collide with flux.yaml or argocd.yaml):
+#   Ctrl-L    stern tail (multi-container/multi-pod)
+#   Ctrl-N    kubectl-neat yaml (strip noise, pipe to less)
+#   Shift-E   events for this resource (watch, field-selector)
+#   Shift-J   kubectl-tree (owner-ref graph)
+#   Shift-W   dive (container image analysis)
+#   Shift-X   cmctl status (cert-manager Certificate inspection)
+plugins:
+  stern-tail:
+    shortCut: Ctrl-L
+    confirm: false
+    description: Stern multi-pod log tail
+    scopes:
+      - pods
+      - deployments
+      - statefulsets
+      - daemonsets
+      - jobs
+      - services
+    command: stern
+    background: false
+    args:
+      - --context
+      - $CONTEXT
+      - --namespace
+      - $NAMESPACE
+      - --tail
+      - "100"
+      - $NAME
+
+  neat-yaml:
+    shortCut: Ctrl-N
+    confirm: false
+    description: Neat YAML (kubectl-neat, no managed fields)
+    scopes:
+      - all
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        kubectl --context $CONTEXT
+        get $RESOURCE_NAME $NAME
+        -n $NAMESPACE -o yaml
+        | kubectl neat
+        | bat --plain --language yaml --paging always
+        || less
+
+  events-watch:
+    shortCut: Shift-E
+    confirm: false
+    description: Watch events for this resource
+    scopes:
+      - all
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        kubectl --context $CONTEXT
+        get events
+        -n $NAMESPACE
+        --field-selector involvedObject.name=$NAME
+        --watch
+        --sort-by=.lastTimestamp
+
+  tree:
+    shortCut: Shift-J
+    confirm: false
+    description: Owner-ref tree (kubectl tree)
+    scopes:
+      - all
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        kubectl --context $CONTEXT
+        tree $RESOURCE_NAME $NAME
+        -n $NAMESPACE
+        | less -RK
+
+  dive-image:
+    shortCut: Shift-W
+    confirm: false
+    description: Dive - analyze container image layers
+    scopes:
+      - containers
+    command: dive
+    background: false
+    args:
+      - $COL-IMAGE
+
+  cmctl-status:
+    shortCut: Shift-X
+    confirm: false
+    description: cmctl status certificate
+    scopes:
+      - certificates
+    command: bash
+    background: false
+    args:
+      - -c
+      - >-
+        cmctl status certificate $NAME
+        --context $CONTEXT
+        -n $NAMESPACE
+        | less -K

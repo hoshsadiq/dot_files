@@ -1,0 +1,9 @@
+creation_rules:
+  # Whole-file encryption for personal prose (no structured store for .md). The .enc
+  # suffix is deliberate: a plaintext edit lands in a different filename, so prose can
+  # never be committed by putting it where the ciphertext lives.
+  - path_regex: config/agent/(TONE|PROSE)\.md\.enc$
+    age: age17gxgfsyfkwxpn9rpffw2mdx2e6uwknuc7sct6xtcphvg6pz92g7sqc8wjw
+  # Value-level encryption for dotenv files
+  - path_regex: \.env$
+    age: age17gxgfsyfkwxpn9rpffw2mdx2e6uwknuc7sct6xtcphvg6pz92g7sqc8wjw

@@ -1,0 +1,89 @@
+# Custom column sets per resource kind.
+# k9s columns marked WIDE aren't shown by default; this promotes the useful ones.
+#
+# Syntax: <column>:<flags>
+#   Flags: H=hide, W=wide (show), S=sort (initial sort col), N=numeric, A=align
+#
+# Reset a view: delete it and k9s falls back to built-in columns.
+views:
+  v1/pods:
+    columns:
+      - NAME
+      - READY
+      - RESTARTS
+      - STATUS
+      - IP
+      - NODE
+      - AGE
+      - CPU
+      - MEM
+
+  apps/v1/deployments:
+    columns:
+      - NAMESPACE
+      - NAME
+      - READY
+      - UP-TO-DATE
+      - AVAILABLE
+      - AGE
+      - IMAGE:.spec.template.spec.containers[0].image
+
+  argoproj.io/v1alpha1/applications:
+    columns:
+      - NAMESPACE
+      - NAME
+      - SYNC:.status.sync.status
+      - HEALTH:.status.health.status
+      - REVISION:.status.sync.revision|@short
+      - REPO:.spec.source.repoURL|@short
+      - PATH:.spec.source.path
+      - PROJECT:.spec.project
+      - AGE
+
+  argoproj.io/v1alpha1/applicationsets:
+    columns:
+      - NAMESPACE
+      - NAME
+      - GENERATORS:.spec.generators[*].list.elements[*].cluster
+      - AGE
+
+  helm.toolkit.fluxcd.io/v2/helmreleases:
+    columns:
+      - NAMESPACE
+      - NAME
+      - READY:.status.conditions[?(@.type=="Ready")].status
+      - STATUS:.status.conditions[?(@.type=="Ready")].message
+      - CHART:.spec.chart.spec.chart
+      - VERSION:.status.lastAttemptedRevision
+      - SUSPENDED:.spec.suspend
+      - AGE
+
+  kustomize.toolkit.fluxcd.io/v1/kustomizations:
+    columns:
+      - NAMESPACE
+      - NAME
+      - READY:.status.conditions[?(@.type=="Ready")].status
+      - STATUS:.status.conditions[?(@.type=="Ready")].message
+      - PATH:.spec.path
+      - SOURCE:.spec.sourceRef.name
+      - SUSPENDED:.spec.suspend
+      - AGE
+
+  cert-manager.io/v1/certificates:
+    columns:
+      - NAMESPACE
+      - NAME
+      - READY:.status.conditions[?(@.type=="Ready")].status
+      - SECRET:.spec.secretName
+      - ISSUER:.spec.issuerRef.name
+      - EXPIRY:.status.notAfter
+      - RENEW-AT:.status.renewalTime
+      - AGE
+
+  v1/events:
+    columns:
+      - LAST-SEEN
+      - TYPE
+      - REASON
+      - OBJECT
+      - MESSAGE

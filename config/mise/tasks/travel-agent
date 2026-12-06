@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+#MISE description="Install or remove the launchd job that watches trip prices"
+#USAGE arg "<action>" help="install or remove"
+#USAGE flag "--every <hours>" help="Hours between checks" default="3"
+
+# The job runs `travel check --notify`, which prices every trip and raises a
+# macOS notification when something drops. With no trips defined it reports
+# nothing and exits, so an idle schedule costs a few seconds a run.
+#
+# StartInterval rather than StartCalendarInterval: a calendar slot missed while
+# the machine sleeps is only replayed on wake, whereas an interval job lands on
+# the next tick after wake, and RunAtLoad covers a cold boot. The catch-up guard
+# halves the cost of boot plus first tick firing close together.
+
+set -euo pipefail
+
+label="com.hoshsadiq.travel-check"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
+binary="$root/bin/travel"
+
+action="${usage_action:-}"
+every="${usage_every:-3}"
+
+if [ -z "$action" ]; then
+  echo "usage: mise run travel-agent -- install|remove [--every N]" >&2
+  exit 2
+fi
+
+if ! [[ "$every" =~ ^[0-9]+$ ]] || [ "$every" -lt 1 ]; then
+  echo "error: --every takes whole hours of one or more" >&2
+  exit 2
+fi
+
+catch_up=$((every * 30))
+
+install_job() {
+  if [ ! -x "$binary" ]; then
+    echo "travel binary missing; run: mise run travel -- help" >&2
+    exit 1
+  fi
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$binary</string>
+    <string>check</string>
+    <string>--notify</string>
+    <string>--catch-up</string>
+    <string>$catch_up</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>$HOME/.local/share/mise/shims:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key><integer>$((every * 3600))</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardErrorPath</key><string>/tmp/travel-check.err</string>
+</dict>
+</plist>
+PLIST
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+  echo "installed $label: every ${every}h, at load, skipping runs when data is under ${catch_up}m old"
+}
+
+remove_job() {
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  rm -f "$plist"
+  echo "removed $label"
+}
+
+case "$action" in
+  install) install_job ;;
+  remove) remove_job ;;
+  *)
+    echo "unknown action: $action (expected install or remove)" >&2
+    exit 2
+    ;;
+esac

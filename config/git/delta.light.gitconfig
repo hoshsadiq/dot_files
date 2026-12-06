@@ -1,2 +1,5 @@
 [delta]
     syntax-theme = Catppuccin Latte
+    # See delta.dark.gitconfig: piped output cannot be detected, so the mode is
+    # stated rather than inferred.
+    light = true

@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+#MISE description="Install or upgrade the Lightspeed CLI (browser SSO + mise)"
+
+# Mints an npm token through the Lightspeed gateway's browser SSO, then installs
+# the CLI with mise instead of the official installer's npm install -g. Mirrors
+# the flow of https://dist.lightspeed.ikigaidigital.ai/install.
+#
+# The token lasts 24h and is only needed to download the package, so run this
+# again to install or upgrade. The CLI's own runtime auth is separate:
+# `lightspeed auth login`.
+
+import base64
+import hashlib
+import http.server
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+
+GATEWAY = "https://dist.lightspeed.ikigaidigital.ai"
+TENANT = os.environ.get("LIGHTSPEED_TENANT", "ikigai")
+CHANNEL = os.environ.get("LIGHTSPEED_CHANNEL", "latest")
+PKG = "@ikigai-digital/lightspeed"
+LOGIN_TIMEOUT = 300
+
+# Allowlist the channel: it is spliced into the mise tool spec below.
+if CHANNEL not in ("latest", "alpha", "beta"):
+    print(f"-- unknown channel {CHANNEL!r}, using latest")
+    CHANNEL = "latest"
+
+PACKUMENT = f"{GATEWAY}/t/{TENANT}/npm/@ikigai-digital%2Flightspeed"
+
+
+def http_get(token, url=PACKUMENT, extra_headers=None, opener=None):
+    """Status code and body snippet for an authenticated GET; "000" when unreachable."""
+    headers = {"Authorization": f"Bearer {token}"}
+    headers.update(extra_headers or {})
+    req = urllib.request.Request(url, headers=headers)
+    send = (opener or urllib.request).urlopen
+    try:
+        with send(req, timeout=10) as resp:
+            return str(resp.status), resp.read(400).decode(errors="replace")
+    except urllib.error.HTTPError as exc:
+        return str(exc.code), exc.read(400).decode(errors="replace")
+    except OSError as exc:
+        return "000", str(exc)
+
+
+def jwt_claims(token):
+    """Payload claims of a JWT; {} when the token is opaque (e.g. pat-ng)."""
+    try:
+        payload = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (IndexError, ValueError):
+        return {}
+
+
+def sso_login():
+    # PKCE: the verifier stays local, only its hash goes to the gateway.
+    verifier = secrets.token_urlsafe(32)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode()
+    )
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            # Silent: request logging would put the one-time token in scrollback.
+            pass
+
+        def do_GET(self):
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            ott = query.get("ott", [None])[0]
+            if ott:
+                self.server.ott = ott
+                body = (
+                    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+                    "<title>Lightspeed - Login successful</title></head>"
+                    '<body style="font-family:sans-serif;text-align:center;padding:4rem">'
+                    "<h1>Login successful</h1>"
+                    "<p>You can close this tab and return to the terminal.</p>"
+                    "</body></html>"
+                )
+                self.send_response(200)
+            else:
+                body = "Missing ott parameter"
+                self.send_response(400)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+    # The callback must bind 'localhost': the gateway validates that
+    # redirect_uri starts with 'http://localhost:' and rejects 127.0.0.1.
+    srv = http.server.HTTPServer(("localhost", 0), Handler)
+    srv.ott = None
+    srv.timeout = 1
+    callback = f"http://localhost:{srv.server_address[1]}/cb"
+    login_url = (
+        f"{GATEWAY}/t/{TENANT}/auth/login"
+        f"?redirect_uri={urllib.parse.quote(callback, safe='')}"
+        f"&code_challenge={challenge}&code_challenge_method=S256"
+    )
+
+    # Headless environments get the URL printed instead of a browser launch.
+    headless = (
+        os.environ.get("CI") == "true"
+        or os.environ.get("GITHUB_ACTIONS") == "true"
+        or (
+            sys.platform.startswith("linux")
+            and not os.environ.get("DISPLAY")
+            and not os.environ.get("WAYLAND_DISPLAY")
+        )
+        or bool(os.environ.get("SSH_CLIENT"))
+        or bool(os.environ.get("SSH_TTY"))
+    )
+    if not headless:
+        webbrowser.open(login_url)
+        print("Opening browser to log in...")
+    print()
+    print("If the browser did not open, visit this URL:")
+    print(f"  {login_url}")
+    print()
+    print(f"Waiting for login ({LOGIN_TIMEOUT // 60} min timeout)...")
+
+    deadline = time.monotonic() + LOGIN_TIMEOUT
+    while srv.ott is None and time.monotonic() < deadline:
+        srv.handle_request()
+    srv.server_close()
+    if srv.ott is None:
+        sys.exit("error: login timed out (5 min). Re-run to try again.")
+
+    print("Login received - exchanging for an access token...")
+
+    req = urllib.request.Request(
+        f"{GATEWAY}/t/{TENANT}/auth/exchange",
+        data=json.dumps({"ott": srv.ott, "code_verifier": verifier}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode(errors="replace")
+        sys.exit(f"error: token exchange failed ({exc.code}): {body}")
+
+    if data.get("pat_ng"):
+        return data["pat_ng"], "sso/pat_ng"
+    if data.get("jwt"):
+        return data["jwt"], "sso/jwt"
+    sys.exit("error: exchange response contained no pat_ng or jwt field")
+
+
+def main():
+    if not shutil.which("mise"):
+        sys.exit("error: mise not found on PATH")
+
+    # A pre-set LIGHTSPEED_NPM_TOKEN (admin-issued) or LIGHTSPEED_JWT (from
+    # `eval "$(lightspeed auth env)"`) skips the browser when still valid.
+    token = ""
+    source = ""
+    for var in ("LIGHTSPEED_NPM_TOKEN", "LIGHTSPEED_JWT"):
+        candidate = os.environ.get(var)
+        if not candidate:
+            continue
+        code, _ = http_get(candidate)
+        if code in ("200", "304"):
+            print(f"-- {var} accepted by gateway (HTTP {code})")
+            token = candidate
+            source = var
+            break
+        print(f"-- ignoring stale {var} (HTTP {code})")
+
+    if not token:
+        print("-- no usable token found, starting browser SSO")
+        token, source = sso_login()
+
+    # Fail fast with an actionable message, rather than a misleading failure from
+    # mise later. A 404 is deliberately ambiguous on the gateway side.
+    code, detail = http_get(token)
+
+    if os.environ.get("LIGHTSPEED_DEBUG"):
+        print(f"-- debug: token source: {source}")
+        claims = jwt_claims(token)
+        if claims:
+            shown = {k: claims[k] for k in ("tenant", "tier", "typ", "groups", "sub") if k in claims}
+            print(f"-- debug: claims: {json.dumps(shown)}")
+        else:
+            print("-- debug: token is opaque (pat-ng or non-jwt)")
+        print(f"-- debug: plain probe: HTTP {code} {detail.strip()[:200]}")
+
+        npm_accept = "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*"
+        alt_code, alt_detail = http_get(token, extra_headers={"Accept": npm_accept})
+        print(f"-- debug: npm-accept probe: HTTP {alt_code} {alt_detail.strip()[:200]}")
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, status, msg, headers, newurl):
+                print(f"-- debug: redirect {status} -> {newurl}")
+                return None
+
+        plain_code, _ = http_get(token, opener=urllib.request.build_opener(NoRedirect))
+        print(f"-- debug: no-redirect probe: HTTP {plain_code}")
+
+    if code in ("403", "404"):
+        said = detail.strip()[:300]
+        sys.exit(
+            f"error: token works but {PKG} is not accessible (HTTP {code}).\n"
+            + (f"  gateway said: {said}\n" if said else "")
+            + "  A 404 is deliberately ambiguous: no RBAC allow for the package, or the\n"
+            "  gateway's upstream fetch came up empty. Transient misses look identical;\n"
+            "  re-running once is a cheap test. Admins can check the rbac.deny audit events.\n"
+            "  If it is RBAC, the grant needed is:\n"
+            "    subject  user:<your email> (or your group/role)\n"
+            f"    resource npm-package:{PKG}\n"
+            f"  Gateway {GATEWAY}, tenant {TENANT}."
+        )
+    if code == "401":
+        sys.exit(
+            f"error: token rejected immediately after issuance (HTTP 401).\n"
+            f"  This looks like a gateway/auth bug; report it to your Lightspeed admin: {GATEWAY}"
+        )
+    if code not in ("200", "304"):
+        print(f"-- could not pre-validate token (HTTP {code}), continuing anyway")
+
+    # Throwaway npmrc for the install. mise (its registry client and embedded
+    # aube) reads scoped registries and auth tokens from NPM_CONFIG_USERCONFIG,
+    # so ~/.npmrc and its unrelated credentials stay untouched.
+    host = GATEWAY.split("//", 1)[1]
+    fd, npmrc = tempfile.mkstemp(prefix="lightspeed-npmrc.")  # mode 0600
+    with os.fdopen(fd, "w") as handle:
+        handle.write(f"@ikigai-digital:registry={GATEWAY}/t/{TENANT}/npm/\n")
+        handle.write(f"//{host}/t/{TENANT}/npm/:_authToken={token}\n")
+    try:
+        # `use -g` writes the tool entry to ~/.config/mise/config.toml and
+        # installs or upgrades the currently resolved version. If mise's aube
+        # blocks a build script the package needs, add allow_builds to the entry.
+        print(f"-- installing {PKG}@{CHANNEL} via mise")
+        subprocess.run(
+            ["mise", "use", "-g", f"npm:{PKG}@{CHANNEL}"],
+            env={**os.environ, "NPM_CONFIG_USERCONFIG": npmrc},
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        sys.exit(f"error: mise install failed (exit {exc.returncode})")
+    finally:
+        os.unlink(npmrc)
+
+    print()
+    print("Done. Next steps:")
+    print("  lightspeed auth login   # authenticate the CLI itself")
+    print("  lightspeed list         # browse available components")
+    print()
+    print("The npm token expires in 24h; re-run this task to install or upgrade.")
+
+
+if __name__ == "__main__":
+    main()

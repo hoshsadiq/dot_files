@@ -1,21 +1,58 @@
 {
-  "defaultModel": "claude-opus-4-7",
-  "defaultProvider": "anthropic",
+  "defaultTools": ["+grep", "+find", "+ls"],
+  "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
+  "defaultProvider": "openrouter",
   "enableInstallTelemetry": false,
   "enabledProviders": [
-    "anthropic"
+    "openrouter"
   ],
-  "lastChangelogVersion": "0.82.1",
-  "model": "claude-opus-4-6",
+  "extensions": [
+    "-builtin:mcp"
+  ],
+  "hideThinkingBlock": false,
+  "kendex": {
+    "extensionManager": {
+      "config": {
+        "@vanillagreen/pi-qol": {
+          "replaceFooter": false,
+          "statusline.enabled": false
+        }
+      }
+    }
+  },
+  "lastChangelogVersion": "1.5.0",
+  "model": "deepseek/deepseek-v4.1-flash-1017",
   "packages": [
     "npm:pi-auto-router",
-    "npm:pi-lean-ctx",
-    "npm:pi-agents-team",
-    "npm:@gotgenes/pi-anthropic-auth"
+    "npm:@juicesharp/rpiv-todo",
+    "npm:@juicesharp/rpiv-ask-user-question",
+    "npm:pi-mcp-adapter",
+    "npm:pi-web-access",
+    "npm:@vanillagreen/pi-qol",
+    "npm:@sting8k/pi-droid-styling",
+    "npm:pi-vimotion",
+    "npm:@cortexkit/pi-magic-context",
+    "npm:pi-undo-redo",
+    "npm:pi-sessions",
+    "npm:pi-subagents@0.88.0",
+    "../../workspace/pi-sidebar-tui"
   ],
-  "provider": "anthropic",
-  "theme": "system",
+  "provider": "openrouter",
+  "theme": "catppuccin-latte",
+  "tuiMode": "fullscreen",
   "warnings": {
     "anthropicExtraUsage": false
-  }
+  },
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:pi-auto-router\",\"scope\":\"user\"}": "0.3.1",
+    "{\"source\":\"npm:@gotgenes/pi-anthropic-auth\",\"scope\":\"user\"}": "3.4.3",
+    "{\"source\":\"npm:pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
+    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.47.0",
+    "{\"source\":\"npm:@sting8k/pi-droid-styling\",\"scope\":\"user\"}": "3.0.0",
+    "{\"source\":\"npm:pi-subagents@0.75.0\",\"scope\":\"user\"}": "0.75.0",
+    "{\"source\":\"../../workspace/pi-sidebar-tui\",\"scope\":\"user\"}": "1.7.8",
+    "{\"source\":\"npm:pi-sessions\",\"scope\":\"user\"}": "0.23.0",
+    "{\"source\":\"npm:pi-subagents@0.88.0\",\"scope\":\"user\"}": "0.88.0"
+  },
+  "steeringMode": "all"
 }

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+#MISE description="Delete agent scratch trees under $TMPDIR/pi-scratch older than a day"
+#USAGE flag "--older-than <hours>" help="Age in hours before a scratch tree is removed" default="24"
+#USAGE flag "--dry-run" help="List what would be removed"
+
+# Agents write scratch under $TMPDIR/pi-scratch/<slug>/ and delete it themselves.
+# This sweeps what they leave behind. macOS tmp_cleaner only removes files nobody
+# has touched for days, so active scratch never qualifies.
+
+set -euo pipefail
+
+root="${TMPDIR:-/tmp}/pi-scratch"
+hours=24
+dry_run=false
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --older-than)
+      hours="${2:?--older-than needs a number of hours}"
+      shift 2
+      ;;
+    --dry-run)
+      dry_run=true
+      shift
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if ! [[ "$hours" =~ ^[0-9]+$ ]]; then
+  echo "error: --older-than takes whole hours" >&2
+  exit 2
+fi
+
+if [ ! -d "$root" ]; then
+  echo "nothing to do: $root does not exist"
+  exit 0
+fi
+
+removed=0
+freed_kb=0
+
+while IFS= read -r -d '' dir; do
+  size=$(du -sh "$dir" 2>/dev/null | cut -f1 || echo 0)
+  size_kb=$(du -sk "$dir" 2>/dev/null | cut -f1 || echo 0)
+  if [ "$dry_run" = true ]; then
+    printf 'would remove %s\t%s\n' "${size:-0}" "$dir"
+  else
+    rm -rf "$dir"
+    printf 'removed %s\t%s\n' "${size:-0}" "$dir"
+  fi
+  removed=$((removed + 1))
+  freed_kb=$((freed_kb + ${size_kb:-0}))
+done < <(find "$root" -mindepth 1 -maxdepth 1 -type d -mmin "+$((hours * 60))" -print0)
+
+verb="reclaimed"
+[ "$dry_run" = true ] && verb="would reclaim"
+echo "$verb $((freed_kb / 1024)) MB across $removed scratch trees older than ${hours}h"

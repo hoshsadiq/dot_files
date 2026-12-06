@@ -15,15 +15,6 @@
 	untrackedCache = true
 	#hooksPath = ~/dot_files/config/git/hooks
 
-[url "git@github.com:"]
-	insteadOf = https://github.com/
-[credential "https://github.com"]
-	helper =
-	helper = !gh auth git-credential
-[credential "https://gist.github.com"]
-	helper =
-	helper = !gh auth git-credential
-
 [fetch]
 	prune = true
     pruneTags = true
@@ -39,6 +30,34 @@
 
 [include]
     path = ~/dot_files/config/git/delta.gitconfig
+
+[url "https://github.com/"]
+	insteadOf = git@github.com:
+	insteadOf = ssh://git@github.com/
+# NOTE: scp-style URLs need **/** (a lone trailing ** does not match org/repo)
+[includeIf "hasconfig:remote.*.url:git@github.com:**/**"]
+    path = ~/dot_files/config/git/github.gitconfig
+[includeIf "hasconfig:remote.*.url:https://github.com/**"]
+    path = ~/dot_files/config/git/github.gitconfig
+[includeIf "hasconfig:remote.*.url:ssh://git@github.com/**"]
+    path = ~/dot_files/config/git/github.gitconfig
+[includeIf "hasconfig:remote.*.url:git@gist.github.com:**/**"]
+    path = ~/dot_files/config/git/github.gitconfig
+[includeIf "hasconfig:remote.*.url:https://gist.github.com/**"]
+    path = ~/dot_files/config/git/github.gitconfig
+[includeIf "hasconfig:remote.*.url:ssh://git@gist.github.com/**"]
+    path = ~/dot_files/config/git/github.gitconfig
+
+[url "https://gitlab.com/"]
+	insteadOf = git@gitlab.com:
+	insteadOf = ssh://git@gitlab.com/
+# NOTE: scp-style URLs need **/** (a lone trailing ** does not match org/repo)
+[includeIf "hasconfig:remote.*.url:git@gitlab.com:**/**"]
+    path = ~/dot_files/config/git/gitlab.gitconfig
+[includeIf "hasconfig:remote.*.url:https://gitlab.com/**"]
+    path = ~/dot_files/config/git/gitlab.gitconfig
+[includeIf "hasconfig:remote.*.url:ssh://git@gitlab.com/**"]
+    path = ~/dot_files/config/git/gitlab.gitconfig
 
 # [include]
 #     path = ~/dot_files/config/git/theme.gitconfig
@@ -66,19 +85,8 @@
 	root = rev-parse --show-toplevel
 	dl = ll -1
 	dlc = diff --cached HEAD^
-	prune = fetch --prune
+	prune = !git fetch --prune && git worktree prune
 	undo = reset --soft HEAD^
-
-	tidy = "!f() { \
-          main=$(git main-branch); \
-          git fetch --prune && \
-          git branch --merged \"$main\" | \
-            awk -v m=\"$main\" '!/^[*+]/ && $1 != m {print $1}' | \
-            xargs -r git branch -D && \
-          git branch -v | \
-            awk '!/^[*+]/ && /\\[gone\\]/ {print $1}' | \
-            xargs -r git branch -D; \
-	    }; f"
 
     pwd = rev-parse --show-prefix
 

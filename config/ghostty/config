@@ -5,7 +5,7 @@ theme = light:Catppuccin Latte, dark:Catppuccin Mocha
 
 # Launch/attach the persistent herdr session in every new window (alacritty `program` parity)
 # mise shim: absolute + survives mise upgrades, unlike the installs/latest path
-command = /Users/hoshsadiq/.local/share/mise/shims/herdr
+# command = /Users/hoshsadiq/.local/share/mise/shims/herdr
 
 # Option key
 # true = both Options act as Alt (Alt+B/F work, no ƒ ∫ … composition)

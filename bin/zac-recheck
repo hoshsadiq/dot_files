@@ -1,0 +1,16 @@
+#!/bin/sh
+# Re-dispatches the appearance once, a little after login.
+#
+# The watcher already dispatches at load, but a login session settles a few
+# seconds later and that final appearance does not always come with a change
+# notification. Without this second dispatch the cache keeps whatever the login
+# window reported, and every consumer follows it.
+#
+# Run from a launchd agent with the same environment as the watcher:
+#   zac-recheck <path-to-zac-watch-macos> [delay-seconds]
+
+watcher=${1:?usage: zac-recheck <zac-watch-macos> [delay]}
+delay=${2:-20}
+
+sleep "$delay"
+exec "$watcher" --once

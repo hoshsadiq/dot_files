@@ -1,0 +1,268 @@
+diff -ruN pi-subagents/src/shared/child-transcript.js src/shared/child-transcript.js
+--- pi-subagents/src/shared/child-transcript.js	2026-11-13 00:27:12
++++ src/shared/child-transcript.js	2026-11-13 00:26:00
+@@ -1,6 +1,6 @@
+ import * as fs from "node:fs";
+ import * as path from "node:path";
+-import { extractTextFromContent, extractToolArgsPreview } from "./utils.js";
++import { extractTextFromContent, extractThinkingFromContent, extractToolArgsPreview } from "./utils.js";
+ const MAX_TOOL_PAYLOAD_BYTES = 32 * 1024;
+ const TOOL_PAYLOAD_TRUNCATION_MARKER = "\n\n… payload truncated";
+ function boundedPayload(value, maxBytes = MAX_TOOL_PAYLOAD_BYTES) {
+@@ -130,34 +130,39 @@
+     catch (error) {
+         writeError = `Failed to initialize child transcript '${input.transcriptPath}': ${errorMessage(error)}`;
+     }
+-    const writeMessage = (sourceEventType, message) => {
+-        const text = extractTextFromContent(message.content);
+-        if (message.role === "toolResult") {
+-            const output = boundedPayload(text);
+-            writeRecord({
+-                ...baseRecord("message"),
+-                sourceEventType,
++    const writeToolResult = (sourceEventType, message) => {
++        const output = boundedPayload(extractTextFromContent(message.content));
++        writeRecord({
++            ...baseRecord("message"),
++            sourceEventType,
++            role: message.role,
++            toolCallId: message.toolCallId,
++            toolName: message.toolName,
++            isError: message.isError,
++            ...(output ? { text: output, outputTruncated: output.includes("… payload truncated") } : {}),
++            message: {
+                 role: message.role,
+                 toolCallId: message.toolCallId,
+                 toolName: message.toolName,
+                 isError: message.isError,
+-                ...(output ? { text: output, outputTruncated: output.includes("… payload truncated") } : {}),
+-                message: {
+-                    role: message.role,
+-                    toolCallId: message.toolCallId,
+-                    toolName: message.toolName,
+-                    isError: message.isError,
+-                    content: output ? [{ type: "text", text: output }] : [],
+-                    ...(message.timestamp !== undefined ? { timestamp: message.timestamp } : {}),
+-                },
+-            });
++                content: output ? [{ type: "text", text: output }] : [],
++                ...(message.timestamp !== undefined ? { timestamp: message.timestamp } : {}),
++            },
++        });
++    };
++    const writeMessage = (sourceEventType, message) => {
++        if (message.role === "toolResult") {
++            writeToolResult(sourceEventType, message);
+             return;
+         }
++        const text = extractTextFromContent(message.content);
++        const thinking = extractThinkingFromContent(message.content);
+         writeRecord({
+             ...baseRecord("message"),
+             sourceEventType,
+             role: message.role,
+             ...(text ? { text } : {}),
++            ...(thinking ? { thinking } : {}),
+             ...(message.model ? { model: message.model } : {}),
+             ...(message.stopReason ? { stopReason: message.stopReason } : {}),
+             ...(message.errorMessage ? { errorMessage: message.errorMessage } : {}),
+diff -ruN pi-subagents/src/shared/fleet-transcript-reader.js src/shared/fleet-transcript-reader.js
+--- pi-subagents/src/shared/fleet-transcript-reader.js	2026-11-13 00:27:12
++++ src/shared/fleet-transcript-reader.js	2026-11-13 00:26:06
+@@ -7,6 +7,7 @@
+ import * as path from "node:path";
+ import { safeTerminalText as safeDisplayText } from "./display-text.js";
+ import { isTrustedRecordedSessionFile } from "./session-file-trust.js";
++import { extractThinkingFromContent } from "./utils.js";
+ const DEFAULT_MAX_RECORDS = 240;
+ const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
+ const MAX_MESSAGE_CHARS = 64 * 1024;
+@@ -156,6 +157,7 @@
+         return {
+             ...event,
+             text: safeDisplayText(event.text),
++            ...(event.thinking ? { thinking: safeDisplayText(event.thinking) } : {}),
+             ...(event.model ? { model: safeDisplayText(event.model) } : {}),
+         };
+     }
+@@ -288,12 +290,14 @@
+         }
+         if (role === "assistant") {
+             assistantSeen = true;
++            const thinking = stringValue(record.thinking) ?? extractThinkingFromContent(message?.content);
+             // The transcript writer records the assistant message's provider-local id, which can itself contain a slash.
+             const rawModel = stringValue(record.model) ?? stringValue(message?.model);
+             const provider = stringValue(message?.provider);
+             const model = rawModel && provider ? `${provider}/${rawModel}` : rawModel;
+-            if (text)
++            if (text || thinking)
+                 appendTextEvent(events, "assistant", text, {
++                    ...(thinking ? { thinking: clipMessage(thinking) } : {}),
+                     ...(model ? { model } : {}),
+                     ...(timestamp !== undefined ? { timestamp } : {}),
+                 });
+diff -ruN pi-subagents/src/shared/utils.js src/shared/utils.js
+--- pi-subagents/src/shared/utils.js	2026-11-13 00:27:12
++++ src/shared/utils.js	2026-11-13 00:25:55
+@@ -591,4 +591,20 @@
+     }
+     return texts.join("\n");
+ }
++const THINKING_PART_TYPES = new Set(["thinking", "reasoning"]);
++
++/** The reasoning text of one content part, when the part is a reasoning part. */
++function thinkingOf(part) {
++    if (!part || typeof part !== "object" || !THINKING_PART_TYPES.has(part.type))
++        return undefined;
++    const text = typeof part.thinking === "string" ? part.thinking : part.text;
++    return typeof text === "string" && text.trim() ? text : undefined;
++}
++
++/** Reasoning parts of an assistant message, so the transcript can show how a child decided. */
++export function extractThinkingFromContent(content) {
++    if (!Array.isArray(content))
++        return "";
++    return content.map(thinkingOf).filter(Boolean).join("\n");
++}
+ export { mapConcurrent } from "../runs/shared/parallel-utils.js";
+diff -ruN pi-subagents/src/tui/fleet-transcript.js src/tui/fleet-transcript.js
+--- pi-subagents/src/tui/fleet-transcript.js	2026-11-13 00:27:12
++++ src/tui/fleet-transcript.js	2026-11-13 00:26:10
+@@ -96,6 +96,14 @@
+ function renderWrapped(text, width) {
+     return wrapTextWithAnsi(text, Math.max(1, width));
+ }
++/** Reasoning is context, not output, so it reads dim and never replaces the answer. */
++function renderThinking(thinking, width, theme) {
++    const lines = [bounded(theme.fg("dim", "  thinking"), width)];
++    for (const line of renderWrapped(thinking.trim(), Math.max(1, width - 4)))
++        lines.push(railLine(theme.fg("dim", `  ${line}`), width, theme));
++    return lines;
++}
++
+ export function renderFleetTranscript(transcript, width, theme, markdownTheme, options = {}) {
+     if (width <= 0)
+         return [];
+@@ -158,6 +166,10 @@
+         const model = assistant && event.model ? theme.fg("dim", ` · ${event.model}`) : "";
+         lines.push(bounded(`${marker} ${theme.bold(label)}${model}`, width));
+         if (assistant) {
++            if (event.thinking)
++                lines.push(...renderThinking(event.thinking, width, theme));
++            if (!event.text)
++                continue;
+             const rendered = new Markdown(event.text, 0, 0, markdownTheme).render(Math.max(1, width - 2));
+             for (const markdownLine of rendered)
+                 lines.push(railLine(markdownLine, width, theme));
+diff -ruN pi-subagents/src/tui/fleet.js src/tui/fleet.js
+--- pi-subagents/src/tui/fleet.js	2026-11-13 00:27:12
++++ src/tui/fleet.js	2026-11-13 00:27:02
+@@ -759,6 +759,8 @@
+     selectedKey;
+     viewport;
+     renderedLayout;
++    /** Which pane owns arrows and jk: the roster by default, the transcript after tab. */
++    detailFocus = "roster";
+     expandedTools = false;
+     promptAuditOpen = false;
+     promptAuditView = "authored";
+@@ -981,8 +983,48 @@
+                 this.tui.requestRender();
+         });
+     }
++    /**
++     * Arrows and jk move the roster until the reader tabs into the transcript,
++     * so the two lists never share a key. Returns true when the key was used.
++     */
++    handleFocusKey(data) {
++        if (this.detailFocus === "transcript")
++            return this.handleTranscriptKey(data);
++        if (matchesFleetAction(data, this.keybindings, "selectUp"))
++            return this.moveSelection(-1), true;
++        if (matchesFleetAction(data, this.keybindings, "selectDown"))
++            return this.moveSelection(1), true;
++        if (matchesFleetAction(data, this.keybindings, "selectFirst"))
++            return this.moveSelection(-this.snapshot.items.length), true;
++        if (matchesFleetAction(data, this.keybindings, "selectLast"))
++            return this.moveSelection(this.snapshot.items.length), true;
++        return false;
++    }
++    handleTranscriptKey(data) {
++        if (matchesKey(data, "escape")) {
++            this.detailFocus = "roster";
++            this.tui.requestRender();
++            return true;
++        }
++        if (matchesFleetAction(data, this.keybindings, "selectUp"))
++            return this.scrollDetail(-1), true;
++        if (matchesFleetAction(data, this.keybindings, "selectDown"))
++            return this.scrollDetail(1), true;
++        if (matchesFleetAction(data, this.keybindings, "selectFirst"))
++            return this.scrollDetail(-this.viewport.scroll.scrollTop), true;
++        if (matchesFleetAction(data, this.keybindings, "selectLast")) {
++            this.viewport.follow();
++            return true;
++        }
++        return false;
++    }
+     scrollDetail(delta) {
++        // Scrolling away means the reader wants to stay here: stop following so the
++        // 750ms refresh cannot pull the view back to the newest line.
++        const target = this.viewport.scroll.scrollTop + delta;
+         this.viewport.scroll.scrollBy(delta);
++        if (this.viewport.scroll.scrollTop !== target || delta < 0)
++            this.viewport.scroll.scrollTo(this.viewport.scroll.scrollTop, { disableFollow: true });
+     }
+     handleMouse(event) {
+         // Block pointer fallback as well as inspector actions while a text/confirmation modal owns input.
+@@ -1158,18 +1200,17 @@
+             this.done(undefined);
+             return;
+         }
++        if (matchesKey(data, "tab") || data === "\t") {
++            this.detailFocus = this.detailFocus === "transcript" ? "roster" : "transcript";
++            this.tui.requestRender();
++            return;
++        }
+         if (matchesFleetAction(data, this.keybindings, "scrollUp"))
+             return this.scrollDetail(-1);
+         if (matchesFleetAction(data, this.keybindings, "scrollDown"))
+             return this.scrollDetail(1);
+-        if (matchesFleetAction(data, this.keybindings, "selectUp"))
+-            return this.moveSelection(-1);
+-        if (matchesFleetAction(data, this.keybindings, "selectDown"))
+-            return this.moveSelection(1);
+-        if (matchesFleetAction(data, this.keybindings, "selectFirst"))
+-            return this.moveSelection(-this.snapshot.items.length);
+-        if (matchesFleetAction(data, this.keybindings, "selectLast"))
+-            return this.moveSelection(this.snapshot.items.length);
++        if (this.handleFocusKey(data))
++            return;
+         if (matchesFleetAction(data, this.keybindings, "pageUp"))
+             return this.scrollDetail(-this.viewport.scroll.viewportHeight);
+         if (matchesFleetAction(data, this.keybindings, "pageDown"))
+@@ -1374,14 +1415,19 @@
+         }
+         lines.push(this.theme.fg("border", `├${"─".repeat(rosterWidth)}┴${"─".repeat(detailWidth)}┤`));
+         const position = this.snapshot.items.length ? `${this.selected + 1}/${this.snapshot.items.length}` : "0/0";
+-        const footer = this.promptAuditOpen
+-            ? ` j/k child · 1/2/3 view · g redo with guidance · c copy · Esc close Prompt Audit · ${position}`
+-            : selected?.kind === "external"
+-                ? ` ${bindingLabel(this.keybindings, "selectUp")}/${bindingLabel(this.keybindings, "selectDown")} job · display-only · ${bindingLabel(this.keybindings, "refresh")} refresh · ${bindingLabel(this.keybindings, "close")} close · ${position}`
+-                : ` ${bindingLabel(this.keybindings, "selectUp")}/${bindingLabel(this.keybindings, "selectDown")} agent · p Prompt Audit · ${bindingLabel(this.keybindings, "inspect")} Inspect · ${bindingLabel(this.keybindings, "steer")} steer · ${bindingLabel(this.keybindings, "stop")} stop · ${bindingLabel(this.keybindings, "toggleTools")} tools · ${bindingLabel(this.keybindings, "refresh")} refresh · ${bindingLabel(this.keybindings, "close")} close · ${position}`;
++        const footer = this.footerHint(selected, position);
+         lines.push(this.theme.fg("border", "│") + fit(this.theme.fg("dim", footer), innerWidth) + this.theme.fg("border", "│"));
+         lines.push(this.theme.fg("border", `╰${"─".repeat(innerWidth)}╯`));
+         return lines.map((line) => truncateToWidth(line, width));
++    }
++    footerHint(selected, position) {
++        if (this.promptAuditOpen)
++            return ` j/k child · 1/2/3 view · g redo with guidance · c copy · Esc close Prompt Audit · ${position}`;
++        if (selected?.kind === "external")
++            return ` ${bindingLabel(this.keybindings, "selectUp")}/${bindingLabel(this.keybindings, "selectDown")} job · display-only · ${bindingLabel(this.keybindings, "refresh")} refresh · ${bindingLabel(this.keybindings, "close")} close · ${position}`;
++        if (this.detailFocus === "transcript")
++            return ` ${bindingLabel(this.keybindings, "selectUp")}/${bindingLabel(this.keybindings, "selectDown")} scroll · PgUp/PgDn page · End follow · Tab/Esc roster · ${position}`;
++        return ` ${bindingLabel(this.keybindings, "selectUp")}/${bindingLabel(this.keybindings, "selectDown")} agent · Tab transcript · p Prompt Audit · ${bindingLabel(this.keybindings, "inspect")} Inspect · ${bindingLabel(this.keybindings, "steer")} steer · ${bindingLabel(this.keybindings, "stop")} stop · ${bindingLabel(this.keybindings, "toggleTools")} tools · ${bindingLabel(this.keybindings, "refresh")} refresh · ${bindingLabel(this.keybindings, "close")} close · ${position}`;
+     }
+     invalidate() {
+         this.renderedLayout = undefined;

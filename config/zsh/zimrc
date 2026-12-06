@@ -1,6 +1,5 @@
 # shellcheck disable=SC2016
 
-zmodule joke/zim-mise
 
 zmodule ohmyzsh/ohmyzsh --root lib \
     --use degit \
@@ -29,9 +28,12 @@ zmodule run-help
 zmodule fzf
 zmodule ssh
 
+# Keeps shells in step with the macOS appearance and provides the `zac` command.
+# Pinned because `mise run zac-setup` reads this tag for the watcher download.
+zmodule alberti42/zsh-appearance-control --tag v2.3.1
+
 zmodule Aloxaf/fzf-tab
 zmodule raylee/tldr --cmd 'export PATH="$PATH:{}"'
-zmodule gpakosz/.tmux --cmd "$DOT_FILES/config/zsh/plugins/dotmux-overrides.sh {}"
 
 zmodule ohmyzsh/ohmyzsh --root plugins/extract --on-pull 'mkdir -p functions && mv _extract functions'
 zmodule ohmyzsh/ohmyzsh --root plugins/command-not-found

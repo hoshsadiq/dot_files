@@ -1,0 +1,62 @@
+{
+  "mcpServers": {
+    "affine": {
+      "args": [
+        "-y",
+        "-p",
+        "affine-mcp-server",
+        "affine-mcp"
+      ],
+      "command": "npx"
+    },
+    "flights": {
+      "command": "fli-mcp",
+      "description": "Live Google Flights fares, date grids and multi-city pricing",
+      "type": "stdio"
+    },
+    "ita": {
+      "command": "itamx-mcp",
+      "description": "ITA Matrix fare research: routing language, forced connections, booking classes",
+      "type": "stdio"
+    },
+    "letsfg": {
+      "url": "https://letsfg.co/mcp",
+      "description": "Metasearch comparison across Skyscanner, Kayak, Momondo and airline sites"
+    },
+    "rea": {
+      "args": [
+        "exec",
+        "-i",
+        "-w",
+        "/work",
+        "-e",
+        "GHIDRA_INSTALL_DIR=/opt/ghidra_12.1.4_PUBLIC",
+        "-e",
+        "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64",
+        "-e",
+        "GHIDRA_HEADLESS_MAXMEM=7G",
+        "-e",
+        "REA_GHIDRA_STARTUP_TIMEOUT_MS=21600000",
+        "rea-big",
+        "npx",
+        "-y",
+        "rea-agents@6.4.0",
+        "mcp"
+      ],
+      "command": "/opt/homebrew/bin/container",
+      "timeout": 21600,
+      "type": "stdio"
+    },
+    "rust-anything": {
+      "command": "rust-anything",
+      "args": [
+        "mcp"
+      ],
+      "type": "stdio"
+    },
+    "skiplagged": {
+      "url": "https://mcp.skiplagged.com/mcp",
+      "description": "Award seats and hidden-city fares the travel CLI cannot price"
+    }
+  }
+}

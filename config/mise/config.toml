@@ -49,7 +49,6 @@ uv = "latest"
 "github:minamijoyo/hcledit" = "latest"
 "github:kaushiksrini/parqeye" = "latest"
 "github:Genymobile/scrcpy" = "latest"
-vault = "latest"
 "github:huseyinbabal/taws" = "latest"
 "github:Mikescher/better-docker-ps" = "latest"
 "npm:typescript-language-server" = "latest"
@@ -57,7 +56,6 @@ vault = "latest"
 "github:cert-manager/cmctl" = "latest"
 "github:tmccombs/hcl2json" = "latest"
 "github:owenthereal/upterm" = "latest"
-gemini = "latest"
 "go:sigs.k8s.io/kubectl-validate" = "latest"
 yamllint = "latest"
 "npm:@earendil-works/pi-coding-agent" = "latest"
@@ -84,6 +82,19 @@ rclone = "latest"
 "github:j178/prek" = "latest"
 "npm:@ikigai-digital/lightspeed" = "latest"
 pandoc = "latest"
+"pipx:lizard" = "latest"
+"github:cloudflare/cloudflared" = "latest"
+"github:erkamyaman/rust-anything" = "2.0.2"
+"github:stern/stern"= { version = "latest", postinstall = """
+mkdir -p $MISE_TOOL_INSTALL_PATH/functions
+stern --completion=zsh > "$MISE_TOOL_INSTALL_PATH/functions/_stern"
+""" }
+"github:MichaelKinsy/PiG" = "0.5.3"
+"go:github.com/fzipp/gocyclo/cmd/gocyclo" = "latest"
+"github:gfire-sigs/gvx" = "latest"
+"github:onecli/onecli-cli" = "3.7.0"
+gemini = "latest"
+vault = "latest"
 
 [tools."github:herdrdev/herdr"]
 version = "latest"
@@ -138,7 +149,7 @@ version = "latest"
 asset_pattern = "opencode-darwin-arm64*"
 postinstall = """
 mkdir -p $MISE_TOOL_INSTALL_PATH/functions
-opencode completion zsh > "$MISE_TOOL_INSTALL_PATH/functions/_opencode"
+opencode --completions zsh > "$MISE_TOOL_INSTALL_PATH/functions/_opencode"
 """
 
 [tools."loki-logcli"]
@@ -223,13 +234,6 @@ version = "latest"
 postinstall = """
 mkdir -p $MISE_TOOL_INSTALL_PATH/functions
 kubectl completion zsh > "$MISE_TOOL_INSTALL_PATH/functions/_kubectl"
-"""
-
-[tools."github:stern/stern"]
-version = "latest"
-postinstall = """
-mkdir -p $MISE_TOOL_INSTALL_PATH/functions
-stern --completion=zsh > "$MISE_TOOL_INSTALL_PATH/functions/_stern"
 """
 
 [tools."github:itaysk/kubectl-neat"]
@@ -507,3 +511,23 @@ fetch_remote_versions_timeout = "30s"
 # File tasks live in the repo so they are versioned with the rest of the config;
 # the default dir is kept so ad-hoc tasks in ~/.config/mise/tasks still work.
 includes = [".config/mise/tasks", "dot_files/config/mise/tasks"]
+
+# Flight research. These are launched as MCP servers from whatever directory a
+# pi session sits in, so they belong here and not in a repo-local mise.toml.
+# fli-mcp lives in the mcp extra. fli also imports click that it never
+# declares, and typer 0.29 dropped it too, so --with adds it back.
+[tools."pipx:flights"]
+version = "0.9.0"
+extras = "mcp"
+uvx_args = "--with click"
+
+# itamx publishes no releases, so the ref is a commit sha. The mcp extra carries
+# fastmcp, which the itamx-mcp entry point imports.
+[tools."pipx:git+https://github.com/YogevKr/itamx"]
+version = "40e0c38db9750f545a9ce693d21b6d0d91bda9cd"
+extras = "mcp"
+
+# Airbnb publishes an MCP server over stdio only. Installed rather than run
+# through npx so a stay search does not pay a download on every call.
+[tools."npm:@openbnb/mcp-server-airbnb"]
+version = "0.3.0"

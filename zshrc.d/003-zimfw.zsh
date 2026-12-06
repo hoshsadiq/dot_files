@@ -42,3 +42,17 @@ typeset -U fpath
 
 # Initialize modules.
 source "${ZIM_HOME}/init.zsh"
+
+# Replay compdef calls recorded before compinit ran (see dots/zshenv).
+if (( ${+_comps} && ${#_compdef_deferred} )); then
+  for _compdef_call in "${_compdef_deferred[@]}"; do
+    eval "$_compdef_call"
+  done
+fi
+unset _compdef_deferred _compdef_call
+
+# zim's completion module bails out on TERM=dumb. Leaving the recorder in place
+# would swallow every later registration, so drop it if compinit never ran.
+if (( ! ${+_comps} )); then
+  unfunction compdef 2>/dev/null
+fi

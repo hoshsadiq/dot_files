@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+#MISE description="Symlink shared agent config into ~/.agents, opencode and pi; refresh outdated herdr integrations"
+
+# Canonical content lives in dot_files/config/agent/. This wires it into the
+# places each harness actually reads: the ~/.agents hub (opencode and pi read
+# ~/.agents/skills natively), plus ~/.config/opencode and ~/.pi/agent.
+# Idempotent; safe to re-run after adding a skill.
+
+set -euo pipefail
+
+DOT_FILES="${DOT_FILES:-$HOME/dot_files}"
+AGENT_DIR="$DOT_FILES/config/agent"
+HUB="$HOME/.agents"
+
+# sops on macOS defaults to ~/Library/Application Support/sops/age/keys.txt;
+# our key lives in ~/.config/sops/age. Symlink so ad-hoc sops works, and pin
+# the path for this script's own decrypt calls.
+export SOPS_AGE_KEY_FILE="${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}"
+MAC_SOPS_DIR="$HOME/Library/Application Support/sops/age"
+if [ -f "$SOPS_AGE_KEY_FILE" ] && [ ! -e "$MAC_SOPS_DIR/keys.txt" ]; then
+  mkdir -p "$MAC_SOPS_DIR"
+  ln -sfn "$SOPS_AGE_KEY_FILE" "$MAC_SOPS_DIR/keys.txt"
+fi
+
+# 1. Skills hub: one link for the whole directory. Our own skills are committed in
+# the repo. Third-party ones are gitignored and fetched from skills.lock.json, so a
+# fresh clone gets them here.
+if [ -d "$HUB/skills" ] && [ ! -L "$HUB/skills" ]; then
+  echo "error: $HUB/skills is a real directory; migrate it into $AGENT_DIR/skills first" >&2
+  exit 1
+fi
+"$DOT_FILES/bin/skills-sync" || echo "warn: some third-party skills could not be fetched" >&2
+
+# The Grafana bundle comes from gcx itself, which owns those files.
+if command -v gcx >/dev/null 2>&1; then
+  gcx agent skills update >/dev/null 2>&1 || gcx agent skills install >/dev/null 2>&1 \
+    || echo "warn: gcx skills install failed" >&2
+fi
+
+# apple-docs is Apple's AdditionalDocumentation, copied out of the installed Xcode, so it
+# is generated here rather than committed.
+APPLE_DOCS_SKILL="$AGENT_DIR/skills/apple-docs"
+if [[ -x "$APPLE_DOCS_SKILL/extract-docs.sh" ]]; then
+  "$APPLE_DOCS_SKILL/extract-docs.sh" >/dev/null 2>&1 \
+    || echo "warn: apple-docs not extracted (Xcode missing?)" >&2
+fi
+
+ln -sfn "$AGENT_DIR/skills" "$HUB/skills"
+
+# TONE.md.enc and PROSE.md.enc are sops-encrypted in the repo (privacy). Agents get
+# decrypted plaintext written as real files. The rm comes first: writing through the
+# old symlinks would replace the repo's ciphertext with plaintext. The .enc suffix
+# keeps a plaintext edit from ever landing where the ciphertext lives.
+decrypt_agent_file() {
+  local src="$1" dest="$2"
+  rm -f "$dest"
+  if ! sops --decrypt "$src" > "$dest" 2>/dev/null; then
+    echo "warn: could not decrypt $src (sops/age key missing?)" >&2
+    rm -f "$dest"
+    return 0
+  fi
+  chmod 600 "$dest"
+}
+
+# 2. Shared files in the hub
+ln -sfn "$AGENT_DIR/AGENTS.md" "$HUB/AGENTS.md"
+decrypt_agent_file "$AGENT_DIR/TONE.md.enc" "$HUB/TONE.md"
+decrypt_agent_file "$AGENT_DIR/PROSE.md.enc" "$HUB/PROSE.md"
+mkdir -p "$HUB/agents"
+for file in "$AGENT_DIR"/agents/*.md; do
+  ln -sfn "$file" "$HUB/agents/$(basename "$file")"
+done
+
+# 3. opencode: shared assets are symlinked in; opencode's own files stay real
+if [ -d "$HOME/.config/opencode" ]; then
+  OC="$HOME/.config/opencode"
+  ln -sfn "$AGENT_DIR/AGENTS.md" "$OC/AGENTS.md"
+  decrypt_agent_file "$AGENT_DIR/TONE.md.enc" "$OC/TONE.md"
+  decrypt_agent_file "$AGENT_DIR/PROSE.md.enc" "$OC/PROSE.md"
+  mkdir -p "$OC/agent"
+  for file in "$AGENT_DIR"/agents/*.md; do
+    ln -sfn "$file" "$OC/agent/$(basename "$file")"
+  done
+fi
+
+# 4. pi: global instructions; skills come from the hub. No prompt templates are
+# shared any more: review-work and the other skills replaced them.
+# (pi's own extension wiring, themes and subagent profiles live in install/pi-setup.sh)
+if [ -d "$HOME/.pi" ]; then
+  ln -sfn "$AGENT_DIR/AGENTS.md" "$HOME/.pi/agent/AGENTS.md"
+fi
+
+# 5. herdr integrations: refresh only what herdr itself reports as outdated
+# (installing when current rewrites the files on every run)
+if command -v herdr >/dev/null 2>&1; then
+  herdr integration status 2>/dev/null | while IFS=: read -r agent state; do
+    case "$state" in
+      *outdated*)
+        herdr integration install "$agent" >/dev/null && echo "refreshed herdr integration: $agent"
+        ;;
+    esac
+  done
+fi
+
+echo "Done. Shared skills are read from $HUB/skills by opencode and pi."

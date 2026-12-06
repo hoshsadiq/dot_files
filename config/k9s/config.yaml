@@ -47,3 +47,58 @@ k9s:
       critical: 90
       warn: 70
   defaultView: ""
+  # ----------------------------------------------------------------------------
+  # Per-context skin overrides.
+  #
+  # Danger tiers:
+  #   prod            → red    (malawi/prod, global/prod)
+  #   preprod         → orange (malawi/preprod, global/preprod)
+  #   dev             → green  (antarctica/dev, zambia/dev, global/dev)
+  #   shared-services → mauve  (global/shared-services)
+  #   homelab         → teal   (talos-homelab, kind-*)
+  #
+  # If k9s ignores this block on your version (schema shifted in v0.32+ around
+  # per-cluster config), the fallback is to put the same `skin:` field in the
+  # per-cluster state file at:
+  #   ~/Library/Application Support/k9s/clusters/<ctx>/<cluster>/config.yaml
+  # ----------------------------------------------------------------------------
+  clusters:
+    # -------- prod (RED) --------
+    "microservice@361-malawi/prod/Administrator":     { skin: prod }
+    "microservice@361-malawi/prod/ReadOnly":          { skin: prod }
+    "utility@361-malawi/prod/Administrator":          { skin: prod }
+    "utility@361-malawi/prod/ReadOnly":               { skin: prod }
+    "thought-machine@361-global/prod/Administrator":  { skin: prod }
+    "thought-machine@361-global/prod/ReadOnly":       { skin: prod }
+    "utility@361-global/prod/Administrator":          { skin: prod }
+    "utility@361-global/prod/ReadOnly":               { skin: prod }
+
+    # -------- preprod (ORANGE) --------
+    "microservice@361-malawi/preprod/Administrator":     { skin: preprod }
+    "microservice@361-malawi/preprod/ReadOnly":          { skin: preprod }
+    "utility@361-malawi/preprod/Administrator":          { skin: preprod }
+    "utility@361-malawi/preprod/ReadOnly":               { skin: preprod }
+    "thought-machine@361-global/preprod/Administrator":  { skin: preprod }
+    "thought-machine@361-global/preprod/ReadOnly":       { skin: preprod }
+    "utility@361-global/preprod/Administrator":          { skin: preprod }
+    "utility@361-global/preprod/ReadOnly":               { skin: preprod }
+
+    # -------- dev (GREEN) --------
+    "microservice@361-antarctica/dev/Administrator":  { skin: dev }
+    "microservice@361-antarctica/dev/ReadOnly":       { skin: dev }
+    "utility@361-antarctica/dev/Administrator":       { skin: dev }
+    "utility@361-antarctica/dev/ReadOnly":            { skin: dev }
+    "microservice@361-zambia/dev/Administrator":      { skin: dev }
+    "microservice@361-zambia/dev/ReadOnly":           { skin: dev }
+    "thought-machine@361-global/dev/Administrator":   { skin: dev }
+    "thought-machine@361-global/dev/ReadOnly":        { skin: dev }
+    "utility@361-global/dev/Administrator":           { skin: dev }
+    "utility@361-global/dev/ReadOnly":                { skin: dev }
+
+    # -------- shared services (MAUVE) --------
+    "shared-services@361-global/shared-services/Administrator": { skin: shared-services }
+    "shared-services@361-global/shared-services/ReadOnly":      { skin: shared-services }
+
+    # -------- personal (TEAL) --------
+    "admin@talos-homelab": { skin: homelab }
+    "kind-vault-test":     { skin: homelab }

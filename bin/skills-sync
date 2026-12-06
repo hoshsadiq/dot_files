@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+#
+# Fetch the third-party skills listed in the lock file.
+#
+# Only skills this repo did not author are fetched. Each one records its upstream
+# repo, path and ref in config/agent/skills.lock.json, and the copies themselves are
+# gitignored, so the tree holds our own work and the lock holds provenance.
+#
+# One tarball per repo and ref, unpacked once and reused by every skill from that
+# group. A skill already present is left alone unless --force, so this is cheap to
+# call on every setup run.
+#
+# Usage:
+#   skills-sync                    fetch anything missing
+#   skills-sync --force            re-fetch every skill, overwriting local copies
+#   skills-sync <name>...          only these skills
+#   skills-sync --check            report what is missing and exit 1 if anything is
+#   skills-sync --lock <path>      use another lock file
+#   skills-sync --dest <dir>       install somewhere other than config/agent/skills
+#
+# Exit codes: 0 done, 1 a fetch failed or something is missing under --check, 2 usage.
+
+set -Eeuo pipefail
+shopt -s inherit_errexit
+trap 'printf "aborted at %s line %s\n" "${BASH_SOURCE[0]}" "$LINENO" >&2' ERR
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+readonly SCRIPT_DIR
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
+readonly REPO_ROOT
+
+LOCK="$REPO_ROOT/config/agent/skills.lock.json"
+DEST="$REPO_ROOT/config/agent/skills"
+FORCE=0
+CHECK=0
+WANTED=()
+
+usage() {
+  awk 'NR>1 && !/^#/ {exit} NR>1 {sub(/^# ?/, ""); print}' "${BASH_SOURCE[0]}"
+  exit 2
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --force) FORCE=1; shift ;;
+    --check) CHECK=1; shift ;;
+    --lock) [ $# -ge 2 ] || { printf '%s\n' '--lock needs a path' >&2; usage; }; LOCK="$2"; shift 2 ;;
+    --dest) [ $# -ge 2 ] || { printf '%s\n' '--dest needs a path' >&2; usage; }; DEST="$2"; shift 2 ;;
+    -h|--help) usage ;;
+    -*) printf 'unknown option: %s\n' "$1" >&2; usage ;;
+    *) WANTED+=("$1"); shift ;;
+  esac
+done
+
+for tool in curl tar jq shasum; do
+  command -v "$tool" >/dev/null || { printf 'missing required tool: %s\n' "$tool" >&2; exit 1; }
+done
+[ -f "$LOCK" ] || { printf 'no lock file at %s\n' "$LOCK" >&2; exit 1; }
+mkdir -p "$DEST"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf -- "$WORK"' EXIT
+
+selected() {
+  local name=$1
+  if [ ${#WANTED[@]} -eq 0 ]; then return 0; fi
+  local want
+  for want in "${WANTED[@]}"; do [ "$want" = "$name" ] && return 0; done
+  return 1
+}
+
+# One tarball per repo and ref. Cached under a hash so a crafted ref cannot escape
+# the work directory, and a ref that tries to is refused outright.
+fetch_repo() {
+  local repo=$1 ref=$2 slug key dest url
+  case "$ref" in *..*|/*|"") printf 'FAIL  refusing ref: %s\n' "$ref" >&2; return 1 ;; esac
+  slug="$(printf '%s' "$repo" | sed -E 's#https?://github\.com/##; s#\.git$##')"
+  case "$slug" in *://*|*..*|/*|"") printf 'FAIL  refusing repo: %s\n' "$repo" >&2; return 1 ;; esac
+  key="$(printf '%s-%s' "$slug" "$ref" | shasum -a 256 | cut -c1-16)"
+  dest="$WORK/$key"
+  if [ ! -d "$dest" ]; then
+    mkdir -p -- "$dest"
+    url="https://codeload.github.com/$slug/tar.gz/$ref"
+    if ! curl -fsSL --max-time 180 --max-filesize 50000000 --proto '=https' --proto-redir '=https' "$url" \
+      | tar -xz -C "$dest" --strip-components=1; then
+      printf 'FAIL  could not fetch %s at %s\n' "$slug" "$ref" >&2
+      return 1
+    fi
+  fi
+  printf '%s\n' "$dest"
+}
+
+installed=0
+skipped=0
+absent=0
+failed=0
+handled=()
+
+# The lock carries the head of each skill: its frontmatter through the closing
+# delimiter, plus whatever blank lines followed. Vendoring adds provenance and
+# auto-load declarations upstream does not have, and the join differs between
+# sources, so keeping the head verbatim makes a fresh fetch reproduce the tree.
+rewrite_head() {
+  local skill_dir=$1 head_file=$2 body_file=$3
+  cat "$head_file" "$body_file" > "$skill_dir/SKILL.md.new"
+  mv "$skill_dir/SKILL.md.new" "$skill_dir/SKILL.md"
+}
+
+# Everything after the closing delimiter of the frontmatter, with the blank lines that
+# followed it removed: those belong to the head. An upstream file with no frontmatter
+# is all body, which is the normal case for a single-file skill.
+skill_body() {
+  if [ "$(head -1 "$1")" != "---" ]; then
+    awk 'NF { blank = 0 } !NF && !started { next } { started = 1; print }' "$1"
+    return
+  fi
+  awk 'n >= 2 { print } /^---$/ { n++ }' "$1" | awk '!started && !NF { next } { started = 1; print }'
+}
+
+while IFS=$'\t' read -r name repo path ref; do
+  selected "$name" || continue
+  handled+=("$name")
+
+  if [ -d "$DEST/$name" ] && [ "$FORCE" -eq 0 ]; then
+    skipped=$((skipped + 1))
+    continue
+  fi
+  if [ "$CHECK" -eq 1 ]; then
+    printf 'missing  %s\n' "$name"
+    absent=$((absent + 1))
+    continue
+  fi
+
+  root="$(fetch_repo "$repo" "$ref")" || { failed=$((failed + 1)); continue; }
+  src="$root/$path"
+  if [ ! -e "$src" ]; then
+    printf 'FAIL  %s: recorded path is not in the upstream tree: %s\n' "$name" "$path" >&2
+    failed=$((failed + 1))
+    continue
+  fi
+
+  # An upstream skill is either a directory or a single markdown file. A single file
+  # still becomes a directory here, with the file as its SKILL.md.
+  if [ -d "$src" ]; then
+    mkdir -p -- "$DEST/$name"
+    # rsync keeps the call idempotent and makes --force a true refresh.
+    if command -v rsync >/dev/null; then
+      rsync -a --delete "$src"/ "$DEST/$name"/
+    else
+      rm -rf -- "${DEST:?}/$name"
+      mkdir -p -- "$DEST/$name"
+      cp -R "$src"/. "$DEST/$name"/
+    fi
+  else
+    rm -rf -- "${DEST:?}/$name"
+    mkdir -p -- "$DEST/$name"
+    cp "$src" "$DEST/$name/SKILL.md"
+  fi
+
+  # Put our head back over the upstream body, so provenance and auto-load
+  # declarations survive a fetch.
+  # The head is base64 in the lock, because a shell variable would eat its trailing
+  # newlines and glue the frontmatter to the body.
+  head_b64="$(jq -r --arg n "$name" '.skills[] | select(.name == $n) | .headB64 // ""' "$LOCK")"
+  if [ -n "$head_b64" ] && [ -f "$DEST/$name/SKILL.md" ]; then
+    printf '%s' "$head_b64" | base64 -d > "$WORK/head.md"
+    skill_body "$DEST/$name/SKILL.md" > "$WORK/body.md"
+    rewrite_head "$DEST/$name" "$WORK/head.md" "$WORK/body.md"
+  fi
+
+  # Skills we have patched carry the patched files in the lock as well, so a fetch
+  # reproduces our version rather than upstream's.
+  while IFS= read -r rel_b64; do
+    [ -n "$rel_b64" ] || continue
+    rel="$(printf '%s' "$rel_b64" | base64 -d)"
+    mkdir -p -- "$(dirname "$DEST/$name/$rel")"
+    jq -r --arg n "$name" --arg p "$rel" '.skills[] | select(.name == $n) | .overrides[] | select(.path == $p) | .b64' "$LOCK" \
+      | base64 -d > "$DEST/$name/$rel"
+  done < <(jq -r --arg n "$name" '.skills[] | select(.name == $n) | .overrides[]?.path | @base64' "$LOCK")
+
+  printf 'fetched  %s\n' "$name"
+  installed=$((installed + 1))
+done < <(jq -r '.skills[] | [.name, .repo, .path, .ref] | @tsv' "$LOCK")
+
+if [ ${#WANTED[@]} -gt 0 ]; then
+  for want in "${WANTED[@]}"; do
+    found=0
+    for name in "${handled[@]+"${handled[@]}"}"; do [ "$name" = "$want" ] && found=1; done
+    if [ "$found" -eq 0 ]; then
+      printf 'no such skill in the lock file: %s\n' "$want" >&2
+      exit 1
+    fi
+  done
+fi
+
+if [ "$CHECK" -eq 1 ]; then
+  printf '\n%s installed, %s missing\n' "$skipped" "$absent"
+  [ "$absent" -eq 0 ] || exit 1
+  exit 0
+fi
+
+printf '\n%s fetched, %s already present, %s failed\n' "$installed" "$skipped" "$failed"
+[ "$failed" -eq 0 ] || exit 1

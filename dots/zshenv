@@ -1,5 +1,14 @@
 skip_global_compinit=1
 
+# `mise activate zsh` carries a per-tool completion stub that runs `compinit -i`
+# when compdef is missing. Sourced from here it beats zim's completion module,
+# which then warns and re-inits against its own dumpfile. Record those calls and
+# let zshrc.d/003-zimfw.zsh replay them after compinit has run.
+if [[ -o interactive ]] && (( ! ${+functions[compdef]} )); then
+  typeset -ga _compdef_deferred=()
+  compdef() { _compdef_deferred+=("compdef ${(j: :)${(q)@}}") }
+fi
+
 export LC_ALL=en_GB.UTF-8
 export LANG=en_GB.UTF-8
 export LOCALE=en_GB.UTF-8
@@ -86,9 +95,8 @@ export VIRTUAL_ENV_DISABLE_PROMPT=true
 
 [[ -d "$HOME/Library/Application Support/JetBrains/Toolbox/scripts" ]] && export PATH="$PATH:/Users/hoshsadiq/Library/Application Support/JetBrains/Toolbox/scripts"
 
-# Cache `mise activate` and `brew shellenv` — both are pure functions of the
-# binary they inspect, so we only need to regenerate when the binary changes.
-# Saves ~200ms on every shell invocation.
+# Cache `brew shellenv` — it is a pure function of the binary it inspects, so we
+# only need to regenerate when the binary changes.
 __cache_eval() {
   # $1 = cache file, $2 = binary, $3.. = argv to run to (re)generate cache
   local cache=$1 bin=$2
@@ -100,13 +108,18 @@ __cache_eval() {
   source "$cache"
 }
 
-[[ -f ~/.local/bin/mise ]] && \
-  __cache_eval ~/.cache/zsh/mise-activate.zsh ~/.local/bin/mise \
-    ~/.local/bin/mise activate zsh
 [[ -f /opt/homebrew/bin/brew ]] && \
   __cache_eval ~/.cache/zsh/brew-shellenv.zsh /opt/homebrew/bin/brew \
     /opt/homebrew/bin/brew shellenv
 
 unset -f __cache_eval
+
+# Interactive shells get the full `mise activate` later, in zshrc.d/002-mise.zsh,
+# where p10k's instant prompt already covers the cost. Everything else (IDEs,
+# scripts, git hooks) reads only this file, so it gets mise's shims. They are a
+# PATH entry, so they cost nothing to add.
+if [[ ! -o interactive && -d $HOME/.local/share/mise/shims ]]; then
+  PATH="$HOME/.local/share/mise/shims:$PATH"
+fi
 
 PATH="$HOME/workspace/dev/bin:$PATH"
