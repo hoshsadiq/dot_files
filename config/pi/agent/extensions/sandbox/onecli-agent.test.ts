@@ -54,7 +54,7 @@ function stubOnecli(): string {
 	return `#!/bin/sh
 printf 'onecli %s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
-"agents list --json")
+"agents list"*)
 	[ -z "\${STUB_LIST_FAIL:-}" ] || { printf 'you are not signed in\n' >&2; exit 2; }
 	printf '%s' "\${STUB_AGENTS:-[]}"
 	;;
@@ -144,7 +144,7 @@ test("a connect that exits 0 but writes no credential refuses", (t) => {
 	assert.notEqual(result.code, 0);
 	const refused = answer(result.stdout);
 	assert.equal(refused.ok, false);
-	assert.match(String(refused.detail), /no credential was written/);
+	assert.match(String(refused.detail), /still the one it had, or none/);
 	assert.match(String(refused.fix), /onecli tokens create/);
 });
 
@@ -177,6 +177,17 @@ test("no vault refuses and names the flag that supplies one", (t) => {
 	assert.match(String(refused.fix), /--vault/);
 });
 
+// Reconcile matches an agent against the container of the same name, so a name
+// of its own would be disconnected while its container is still running.
+test("an agent named something other than its container is refused", (t) => {
+	const f = fixture(t);
+	const args = ["--container", CONTAINER, "--name", "someone-elses-agent", "--vault", "vault-1"];
+	const result = f.run("cmd_agent_ensure", {}, args);
+	assert.notEqual(result.code, 0);
+	assert.match(String(answer(result.stdout).detail), /named after its container/);
+	assert.doesNotMatch(f.calls(), /tokens create/);
+});
+
 test("reconcile disconnects the ghosts and leaves every other agent alone", (t) => {
 	const f = fixture(t);
 	const result = f.run("cmd_agent_reconcile", {
@@ -186,7 +197,7 @@ test("reconcile disconnects the ghosts and leaves every other agent alone", (t) 
 			{ id: "live", name: "pi-sbx-live-0000aaaa", status: "active" },
 			{ id: "host", name: "pi-sandbox", status: "active" },
 		]),
-	});
+	}, ["--vault", "vault-1"]);
 	assert.equal(result.code, 0, result.stderr);
 	assert.equal(answer(result.stdout).disconnected, 1);
 	assert.match(f.calls(), /agents disconnect gone --yes/);
