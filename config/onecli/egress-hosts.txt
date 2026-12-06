@@ -1,11 +1,12 @@
-# Every host a sandbox is meant to reach. One list, read by `onecli-stack`
-# and nothing else: no host names in tasks, in the extension or in compose.
+# Hosts that must keep answering, checked by `onecli-stack` and nothing else.
 #
-# Today it is a reachability check: `mise run onecli:status` fetches each host
-# from inside a sandbox through the gateway, so a host that stops answering
-# fails a check instead of a build three days later. When the allowlisting
-# proxy lands in front of the gateway, this same file becomes its allowlist,
-# and the hosts that are not here are the ones it refuses.
+# This list refuses nothing. Every request from a sandbox is proxied, whatever
+# host it names, because the proxy environment is set at container creation.
+# What this file does today is prove reachability: `mise run onecli:status`
+# fetches each host below from inside a sandbox, through the gateway, so a host
+# that stopped answering fails a check instead of a build three days later.
+#
+# A host missing from this list is still proxied. It is simply not checked.
 #
 # One host per line, no scheme, no port, no wildcards. A `#` starts a comment.
 
