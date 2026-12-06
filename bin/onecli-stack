@@ -1,0 +1,871 @@
+#!/usr/bin/env bash
+# The one place that knows how this machine runs the OneCLI stack: starting it,
+# probing gateway health, reading its version, and reporting status. Everything
+# a caller needs is a subcommand here, so the pi sandbox preflight and the
+# `onecli:*` mise tasks share one implementation, and moving the stack to a
+# cluster replaces this file instead of every caller.
+#
+# Secrets live in one file outside every checkout (SECRETS), and
+# compose/onecli/.env is a symlink to it, so no worktree can orphan the key.
+
+set -Eeuo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+COMPOSE_DIR="${ONECLI_STACK_COMPOSE_DIR:-$ROOT/compose/onecli}"
+COMPOSE_FILE="$COMPOSE_DIR/docker-compose.yml"
+STATE_DIR="${ONECLI_STACK_STATE_DIR:-$HOME/.config/onecli}"
+SECRETS="${ONECLI_STACK_ENV_FILE:-$STATE_DIR/stack.env}"
+# Upstream's default env path, kept as a symlink to SECRETS so a hand-run
+# `docker compose up` in this directory reads the same secrets.
+SECRETS_LINK="$COMPOSE_DIR/.env"
+LOCK="$STATE_DIR/locks/stack.lock"
+BACKUP_DIR="$STATE_DIR/backups"
+EGRESS_HOSTS="${ONECLI_STACK_EGRESS_HOSTS:-$ROOT/config/onecli/egress-hosts.txt}"
+AGENT_ENV="$STATE_DIR/agent.env"
+GATEWAY_CA="$STATE_DIR/gateway-ca.pem"
+PLIST="$HOME/Library/LaunchAgents/com.hoshsadiq.onecli-stack.plist"
+LOCK_WAIT_SECONDS="${ONECLI_STACK_LOCK_WAIT:-600}"
+MACHINE_WAIT_SECONDS="${ONECLI_STACK_MACHINE_WAIT:-300}"
+STACK_WAIT_SECONDS="${ONECLI_STACK_WAIT:-180}"
+LOCK_STALE_SECONDS="${ONECLI_STACK_LOCK_STALE:-60}"
+
+# Overridable so a test, or the cluster implementation, can point the same
+# verbs at another port, project or health endpoint.
+GATEWAY_PORT="${ONECLI_STACK_GATEWAY_PORT:-}"
+HEALTH_URL="${ONECLI_STACK_HEALTH_URL:-}"
+SANDBOX_HEALTH_URL="${ONECLI_STACK_SANDBOX_HEALTH_URL:-}"
+COMPOSE_PROJECT="${ONECLI_STACK_PROJECT:-onecli}"
+QUIET="${ONECLI_STACK_QUIET:-}"
+
+# Set by the verbs a machine caller reads, so a refusal arrives as JSON with the
+# command that fixes it by hand.
+JSON_FAILURE=""
+GATEWAY_VERSION=""
+CONTAINER=""
+FAILURES=0
+LOCK_HELD=""
+
+progress() {
+	[ -n "$QUIET" ] && return 0
+	printf 'progress: %s\n' "$*" >&2
+}
+
+say() { printf '%s\n' "$*"; }
+
+# fail <message> [fix command]
+fail() {
+	printf 'onecli-stack: %s\n' "$1" >&2
+	if [ -n "$JSON_FAILURE" ]; then
+		# jq's own noise stays off stderr: a caller takes the last line there as the
+		# human message, and a jq that complains would replace it.
+		jq -nc --arg detail "$1" --arg fix "${2:-}" '{ok: false, detail: $detail, fix: $fix}' 2>/dev/null
+	fi
+	exit 1
+}
+
+# ---------------------------------------------------------------- secrets file
+
+# A key from SECRETS, without exporting or echoing the file.
+secret_var() {
+	[ -f "$SECRETS" ] || return 0
+	sed -n "s/^$1=//p" "$SECRETS" | tail -1
+}
+
+# A variable the agent's env file exports.
+agent_var() {
+	[ -f "$AGENT_ENV" ] || return 0
+	sed -n "s/^export $1='\\(.*\\)'/\\1/p" "$AGENT_ENV" | tail -1
+}
+
+# BSD and GNU stat disagree on both the flag and what they print when it is
+# wrong, so the implementation is chosen by trying it on a file that always
+# exists rather than by the failure of a real call.
+file_mode() {
+	if stat -c '%a' /dev/null >/dev/null 2>&1; then
+		stat -c '%a' "$1" 2>/dev/null || printf 'unknown'
+	else
+		stat -f '%Lp' "$1" 2>/dev/null || printf 'unknown'
+	fi
+}
+
+pinned_version() {
+	local version
+	version="$(secret_var ONECLI_VERSION)"
+	printf '%s\n' "${version:-latest}"
+}
+
+resolve_urls() {
+	if [ -z "$GATEWAY_PORT" ]; then
+		GATEWAY_PORT="$(secret_var ONECLI_GATEWAY_PORT)"
+		GATEWAY_PORT="${GATEWAY_PORT:-10255}"
+	fi
+	: "${HEALTH_URL:=http://127.0.0.1:$GATEWAY_PORT/healthz}"
+	: "${SANDBOX_HEALTH_URL:=http://host.containers.internal:$GATEWAY_PORT/healthz}"
+}
+
+ensure_dirs() {
+	mkdir -p "$STATE_DIR/locks"
+	chmod 700 "$STATE_DIR" "$STATE_DIR/locks"
+}
+
+# present, absent, or unknown when podman could not be asked. Unknown is never
+# treated as absent: that is how a live vault gets a new key it cannot use.
+volume_state() {
+	local out
+	if ! out="$(podman volume ls --filter "name=^${COMPOSE_PROJECT}_$1\$" --format '{{.Name}}' 2>/dev/null)"; then
+		printf 'unknown\n'
+		return 0
+	fi
+	if [ -n "$out" ]; then printf 'present\n'; else printf 'absent\n'; fi
+}
+
+# The stack's own .env, keeping every value it already has.
+ensure_env() {
+	ensure_dirs
+	# Named here, because a raw ln or compose error for a missing directory reads
+	# like a broken stack rather than a wrong path.
+	[ -d "$COMPOSE_DIR" ] || fail "missing $COMPOSE_DIR: there is no compose stack at that path" "check ONECLI_STACK_COMPOSE_DIR, or run this from the checkout that holds compose/onecli"
+	if [ ! -f "$SECRETS" ] && [ -f "$SECRETS_LINK" ] && [ ! -L "$SECRETS_LINK" ]; then
+		migrate_env
+	fi
+	if [ ! -f "$SECRETS" ]; then
+		case "$(volume_state pgdata)" in
+		present)
+			fail "the stack already holds a vault and $SECRETS is gone; regenerating the key would orphan every stored credential" \
+				"onecli-stack adopt, or restore a file from $BACKUP_DIR"
+			;;
+		unknown)
+			fail "cannot tell whether the vault volume exists, because podman did not answer; a new key written now would orphan a live vault" \
+				"podman machine start, then run this again"
+			;;
+		esac
+		generate_env
+	fi
+	if [ -f "$SECRETS_LINK" ] && [ ! -L "$SECRETS_LINK" ]; then
+		fail "$SECRETS_LINK is a regular file holding secrets, and replacing it would delete them" \
+			"mv $SECRETS_LINK $SECRETS, then run this again"
+	fi
+	if [ ! -L "$SECRETS_LINK" ]; then
+		ln -sfn "$SECRETS" "$SECRETS_LINK" || fail "could not link $SECRETS_LINK to $SECRETS" "check that $COMPOSE_DIR is writable"
+	fi
+}
+
+# The layout before this file: a regular .env beside the compose file. Moving it
+# keeps every key it carried, which a retyped list would drop.
+migrate_env() {
+	local stamp dir
+	stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+	dir="$BACKUP_DIR/$stamp-pre-env"
+	mkdir -p "$BACKUP_DIR"
+	chmod 700 "$BACKUP_DIR"
+	(
+		umask 077
+		mkdir -p "$dir"
+		install -m 600 "$SECRETS_LINK" "$dir/stack.env"
+	)
+	mv "$SECRETS_LINK" "$SECRETS"
+	chmod 600 "$SECRETS"
+	say "moved $SECRETS_LINK to $SECRETS, keeping every key, and kept a copy in $dir"
+}
+
+# Every generated value stays in a shell variable, so nothing appears in a
+# process argument list.
+generate_env() {
+	local template="$COMPOSE_DIR/.env.example" line
+	[ -f "$template" ] || fail "missing $template"
+	local tmp
+	tmp="$(mktemp "$STATE_DIR/.env.XXXXXX")"
+	(
+		umask 077
+		while IFS= read -r line || [ -n "$line" ]; do
+			case "$line" in
+			SECRET_ENCRYPTION_KEY=* | GATEWAY_INTERNAL_SECRET=* | CREDENTIAL_PEPPER_SECRET=* | BETTER_AUTH_SECRET=*)
+				printf '%s=%s\n' "${line%%=*}" "$(openssl rand -base64 32)"
+				;;
+			POSTGRES_PASSWORD=*)
+				printf '%s=%s\n' POSTGRES_PASSWORD "$(openssl rand -hex 24)"
+				;;
+			*) printf '%s\n' "$line" ;;
+			esac
+		done <"$template"
+	) >"$tmp" || { rm -f "$tmp"; fail "could not write $tmp"; }
+	chmod 600 "$tmp"
+	# Renamed into place, so an interrupted run never leaves a partial file that
+	# the existence check then accepts for ever.
+	mv "$tmp" "$SECRETS"
+	progress "wrote $SECRETS with fresh secrets; back it up with 'onecli-stack backup'"
+}
+
+valid_value() {
+	case "$1" in
+	"" | *[!A-Za-z0-9._-]*) return 1 ;;
+	esac
+	return 0
+}
+
+# Rewrites one key in SECRETS, or appends it, without disturbing the rest.
+set_secret() {
+	local key="$1" value="$2" tmp
+	# Never echo the value: this is the one place a future caller could leak a secret.
+	valid_value "$value" || fail "a $key value must be letters, digits, dot, dash and underscore only"
+	tmp="$(mktemp "$SECRETS.XXXXXX")"
+	chmod 600 "$tmp"
+	if grep -q "^$key=" "$SECRETS"; then
+		sed "s|^$key=.*|$key=$value|" "$SECRETS" >"$tmp"
+	else
+		cat "$SECRETS" >"$tmp"
+		printf '%s=%s\n' "$key" "$value" >>"$tmp"
+	fi
+	mv "$tmp" "$SECRETS"
+}
+
+# Rebuilds SECRETS from the stack that is running right now. The way back when
+# the file is lost and the vault volume still holds it. Values are never printed.
+adopt() {
+	ensure_dirs
+	local container="$1" work pairs key value carried="" first
+	# Assigned outside `local`, which would swallow podman's exit status and make
+	# a podman that cannot answer read as "no api container".
+	[ -n "$container" ] || container="$(service_container api)" || container=""
+	[ -n "$container" ] || fail "no running api container to read the secrets from" "mise run onecli:up, then run this again"
+	[ -f "$SECRETS" ] && fail "$SECRETS already exists; move it aside first"
+	pairs="$(podman container inspect "$container" --format '{{range .Config.Env}}{{println .}}{{end}}')" ||
+		fail "could not read the environment of $container"
+	work="$(mktemp "$STATE_DIR/.adopt.XXXXXX")"
+	chmod 600 "$work"
+	# ${work:-}, because the trap runs when the local has already gone out of scope.
+	trap 'rm -f "${work:-}"' EXIT
+	local -a wanted=(SECRET_ENCRYPTION_KEY GATEWAY_INTERNAL_SECRET CREDENTIAL_PEPPER_SECRET
+		BETTER_AUTH_SECRET POSTGRES_PASSWORD SECRET_ENCRYPTION_FORMAT ONECLI_VERSION
+		ONECLI_BIND_HOST ONECLI_EXTERNAL_URL ONECLI_AGENT_PROXY_ADDRESS ONECLI_AGENT_PROXY_SCHEME
+		ONECLI_APP_PORT ONECLI_API_PORT ONECLI_GATEWAY_PORT ONECLI_TRUSTED_ORIGINS
+		GATEWAY_ALLOW_PRIVATE_DESTINATIONS)
+	for key in "${wanted[@]}"; do
+		value="$(printf '%s\n' "$pairs" | sed -n "s/^$key=//p" | tail -1)"
+		[ -n "$value" ] || continue
+		printf '%s=%s\n' "$key" "$value" >>"$work"
+		carried="$carried $key"
+	done
+	[ -n "$carried" ] || fail "$container carries no OneCLI secrets"
+	# Anything the old regular file held, including a rotated key under a name
+	# the list above does not know.
+	if [ -f "$SECRETS_LINK" ] && [ ! -L "$SECRETS_LINK" ]; then
+		while IFS= read -r key || [ -n "$key" ]; do
+			case "$key" in "" | \#*) continue ;; esac
+			first="${key%%=*}"
+			grep -q "^$first=" "$work" || printf '%s\n' "$key" >>"$work"
+		done <"$SECRETS_LINK"
+		say "carried over the keys $SECRETS_LINK held"
+	fi
+	mv "$work" "$SECRETS"
+	chmod 600 "$SECRETS"
+	ln -sfn "$SECRETS" "$SECRETS_LINK"
+	say "wrote $SECRETS from $container, mode 600"
+	say "keys:$carried"
+}
+
+# ------------------------------------------------------------------- the lock
+
+release_lock() {
+	[ -n "$LOCK_HELD" ] || return 0
+	rm -rf "$LOCK"
+	LOCK_HELD=""
+}
+
+# macOS has no flock(1), so the lock is an exclusive mkdir holding a pid. The
+# directory appears a moment before its pid file, so an empty one is treated as
+# held unless it is old: reclaiming it on sight let two sessions both win.
+# Moves an abandoned lock aside and returns 0 when this caller did it. Only one
+# process can win the rename, so two waiters cannot both delete it and both
+# create a fresh one.
+reclaim_lock() {
+	local aside="$LOCK.abandoned.$$.${RANDOM}"
+	mv "$LOCK" "$aside" 2>/dev/null || return 1
+	rm -rf "$aside"
+	return 0
+}
+
+with_lock() {
+	ensure_dirs
+	local waited=0 holder
+	while ! mkdir "$LOCK" 2>/dev/null; do
+		holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
+		if [ -z "$holder" ]; then
+			if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +$((LOCK_STALE_SECONDS / 60 + 1)) 2>/dev/null)" ]; then
+				reclaim_lock && continue
+			fi
+		elif ! kill -0 "$holder" 2>/dev/null; then
+			reclaim_lock && continue
+		fi
+		if [ "$waited" -ge "$LOCK_WAIT_SECONDS" ]; then
+			fail "another session has held $LOCK for ${waited}s" \
+				"rm -rf $LOCK, if nothing else is starting the stack"
+		fi
+		[ "$waited" -eq 0 ] && progress "another session is starting the stack, waiting for it"
+		sleep 1
+		waited=$((waited + 1))
+	done
+	printf '%s\n' "$$" >"$LOCK/pid"
+	LOCK_HELD=1
+	"$@"
+}
+
+# ------------------------------------------------------------------ the chain
+
+machine_state() {
+	podman machine inspect --format '{{.State}}' 2>/dev/null || printf 'unknown\n'
+}
+
+machine_running() { [ "$(machine_state)" = "running" ]; }
+
+start_machine() {
+	progress "starting the podman machine, this can take a couple of minutes"
+	local log pid waited=0
+	log="$(mktemp)"
+	podman machine start >"$log" 2>&1 &
+	pid=$!
+	while kill -0 "$pid" 2>/dev/null; do
+		if [ "$waited" -ge "$MACHINE_WAIT_SECONDS" ]; then
+			kill "$pid" 2>/dev/null || true
+			rm -f "$log"
+			fail "the podman machine did not start within ${MACHINE_WAIT_SECONDS}s" "podman machine start"
+		fi
+		sleep 2
+		waited=$((waited + 2))
+	done
+	if ! wait "$pid"; then
+		local last
+		last="$(grep -v '^[[:space:]]*$' "$log" 2>/dev/null | tail -1)"
+		rm -f "$log"
+		fail "the podman machine failed to start: ${last:-no output}" "podman machine start"
+	fi
+	rm -f "$log"
+	machine_running || fail "the podman machine reports '$(machine_state)' after a start" "podman machine start"
+	progress "the podman machine is running"
+}
+
+# The single local request a healthy machine pays. Prints the gateway's
+# version on success.
+# A body without a version is not a healthy gateway, however it got there.
+gateway_health() {
+	# --noproxy, so a shell that exports HTTP_PROXY does not send this loopback
+	# call to the gateway, which refuses private destinations.
+	curl -fsS --noproxy '*' -m 5 "$HEALTH_URL" 2>/dev/null |
+		jq -er '.version | select(type == "string" and length > 0)' 2>/dev/null
+}
+
+# -p, so the project the seam inspects is the project compose acts on. The
+# compose file names it too, and an override that changed only one side would
+# point every volume check at the wrong stack.
+compose() { docker compose -p "$COMPOSE_PROJECT" --project-directory "$COMPOSE_DIR" -f "$COMPOSE_FILE" --env-file "$SECRETS" "$@"; }
+
+stack_up() {
+	ensure_env
+	progress "starting the OneCLI stack"
+	compose up -d --wait --wait-timeout "$STACK_WAIT_SECONDS" ||
+		fail "docker compose up failed in $COMPOSE_DIR" "mise run onecli:up, then docker compose logs in that directory"
+	wait_for_gateway
+}
+
+# Sets GATEWAY_VERSION rather than printing, so a caller decides what to show.
+wait_for_gateway() {
+	local waited=0 version
+	while :; do
+		version="$(gateway_health)" || version=""
+		if [ -n "$version" ]; then
+			GATEWAY_VERSION="$version"
+			return 0
+		fi
+		if [ "$waited" -ge "$STACK_WAIT_SECONDS" ]; then
+			fail "the gateway did not answer $HEALTH_URL within ${STACK_WAIT_SECONDS}s" "mise run onecli:status, then mise run onecli:up"
+		fi
+		sleep 2
+		waited=$((waited + 2))
+	done
+}
+
+require_credentials() {
+	local cert
+	[ -f "$AGENT_ENV" ] || fail "missing $AGENT_ENV: this agent has no credential" "onecli connect, run where the agent runs"
+	grep -q '^export HTTPS_PROXY=' "$AGENT_ENV" || fail "$AGENT_ENV carries no HTTPS_PROXY" "onecli connect, run where the agent runs"
+	# The certificates are wherever the agent file says, not at a fixed name.
+	for cert in "$(agent_var SSL_CERT_FILE)" "$(agent_var NODE_EXTRA_CA_CERTS)"; do
+		[ -n "$cert" ] || continue
+		[ -f "$cert" ] || fail "missing $cert, which $AGENT_ENV names" "onecli connect, run where the agent runs"
+	done
+}
+
+# --noproxy, because a container created before this machine learned to exempt
+# this host sends the check itself to the gateway, which refuses it.
+sandbox_probe() {
+	local container="$1" body
+	body="$(podman exec "$container" curl -fsS --noproxy '*' -m 10 "$SANDBOX_HEALTH_URL" 2>/dev/null)" || return 1
+	printf '%s' "$body" | jq -er '.version // "unknown"' 2>/dev/null
+}
+
+# One request, classified. A host answering 403 or 404 is reachable. A gateway
+# refusal is not: it carries x-onecli-decision, which is how a blocked or
+# unroutable call is told apart from a host that simply says no.
+egress_probe() {
+	local host="$1" container="$2" result code decision proxy
+	if [ -n "$container" ]; then
+		result="$(podman exec "$container" curl -sS -o /dev/null -w '%{http_code} %header{x-onecli-decision}' -m 15 "https://$host/" 2>/dev/null)" || result=""
+	else
+		proxy="$(agent_var HTTPS_PROXY)"
+		proxy="${proxy//host.containers.internal/127.0.0.1}"
+		[ -n "$proxy" ] || { printf '000 no-agent-file\n'; return 0; }
+		# The proxy URL carries the agent credential, so it goes in on stdin rather
+		# than in argv, where ps would show it to every process on this machine.
+		result="$(printf 'proxy = "%s"\ncacert = "%s"\n' "$proxy" "$GATEWAY_CA" |
+			curl -sS --config - -o /dev/null -w '%{http_code} %header{x-onecli-decision}' -m 15 "https://$host/" 2>/dev/null)" || result=""
+	fi
+	code="${result%% *}"
+	decision="${result#"$code"}"
+	decision="${decision//[[:space:]]/}"
+	printf '%s %s\n' "${code:-000}" "$decision"
+}
+
+egress_status() {
+	local container="$1" failures=0 total=0 host code decision through line
+	[ -f "$EGRESS_HOSTS" ] || fail "missing $EGRESS_HOSTS"
+	if [ -n "$container" ]; then
+		through="through $container"
+	else
+		through="from the host, through the gateway, with no sandbox container to probe from"
+		# The host path trusts the gateway CA, so its absence is the cause, not
+		# the network.
+		[ -f "$GATEWAY_CA" ] || fail "missing $GATEWAY_CA, which the host probe trusts" "onecli connect, run where the agent runs"
+	fi
+	while read -r host _; do
+		case "$host" in "" | \#*) continue ;; esac
+		total=$((total + 1))
+		line="$(egress_probe "$host" "$container")"
+		code="${line%% *}"
+		decision="${line#* }"
+		case "$code" in
+		"" | 000)
+			say "egress      FAILED $host, nothing answered"
+			failures=$((failures + 1))
+			;;
+		*)
+			if [ -n "$decision" ]; then
+				say "egress      FAILED $host, the gateway refused it ($decision)"
+				failures=$((failures + 1))
+			fi
+			;;
+		esac
+	done <"$EGRESS_HOSTS"
+	if [ "$failures" -eq 0 ]; then
+		say "egress      $total/$total hosts answered $through"
+		return 0
+	fi
+	say "egress      $failures of $total hosts failed $through"
+	return 1
+}
+
+# The whole credential chain in order, stopping at the first piece that cannot
+# be fixed. Fails closed: a caller that gets a non-zero exit must not wire a
+# proxy environment at anything.
+ensure() {
+	parse_container_arg "$@"
+	resolve_urls
+	JSON_FAILURE=1
+	local version
+	progress "checking the podman machine"
+	# The probe comes first and its answer is kept, so a healthy machine pays one
+	# local request and nothing else. One lock covers the machine and the stack,
+	# so two cold sessions cannot both start a VM or a stack.
+	version="$(gateway_health)" || version=""
+	if ! machine_running || [ -z "$version" ]; then
+		with_lock locked_bring_up
+		release_lock
+		version="$(gateway_health)" || version=""
+	fi
+	[ -n "$version" ] || fail "the stack is up but the gateway does not answer $HEALTH_URL" "mise run onecli:up"
+	require_credentials
+	if [ -n "$CONTAINER" ]; then
+		progress "checking the gateway from inside $CONTAINER"
+		sandbox_probe "$CONTAINER" >/dev/null ||
+			fail "the gateway is not reachable from $CONTAINER at $SANDBOX_HEALTH_URL" "podman rm -f $CONTAINER, then restart pi"
+	fi
+	report_ok "$version"
+}
+
+report_ok() {
+	jq -nc --arg version "$1" '{ok: true, version: $version}'
+}
+
+locked_bring_up() {
+	machine_running || start_machine
+	stack_up
+}
+
+# --------------------------------------------------------------- operator verbs
+
+# Every verb that can probe from a container takes the same flag.
+parse_container_arg() {
+	CONTAINER=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--container | --from-container)
+			[ $# -ge 2 ] || fail "$1 needs a container name"
+			CONTAINER="$2"
+			shift 2
+			;;
+		*) fail "unknown argument: $1" ;;
+		esac
+	done
+}
+
+cmd_env() {
+	ensure_env
+	say "secrets: $SECRETS (mode $(file_mode "$SECRETS"))"
+	say "compose reads: $SECRETS_LINK -> $SECRETS"
+}
+
+cmd_up() {
+	resolve_urls
+	ensure_env
+	if gateway_health >/dev/null; then
+		say "gateway already up on $HEALTH_URL"
+		return 0
+	fi
+	with_lock locked_bring_up
+	release_lock
+	say "gateway up on $HEALTH_URL, version $GATEWAY_VERSION"
+}
+
+# Reconcile the running stack with the pin, whether or not it is already healthy.
+# `up` is the cheap "bring it back" verb and skips a healthy stack, which would
+# also skip the recreate a changed ONECLI_VERSION needs.
+cmd_apply() {
+	resolve_urls
+	ensure_env
+	with_lock locked_bring_up
+	release_lock
+	say "stack now reports $GATEWAY_VERSION at $HEALTH_URL"
+}
+
+cmd_down() {
+	resolve_urls
+	ensure_env
+	local arg
+	for arg in "$@"; do
+		case "$arg" in
+		-v | --volumes | --volumes=*)
+			# The volume holds the vault, and nothing brings it back.
+			[ -n "${ONECLI_STACK_ALLOW_VOLUME_DELETE:-}" ] ||
+				fail "$arg would delete onecli_pgdata, which holds the vault" "ONECLI_STACK_ALLOW_VOLUME_DELETE=1 mise run onecli:down -- $arg, once a backup is somewhere else"
+			;;
+		esac
+	done
+	compose down "$@"
+}
+
+cmd_pin() {
+	[ $# -ge 1 ] || fail "usage: onecli-stack pin <version|latest>"
+	valid_value "$1" || fail "'$1' is not a version: letters, digits, dot, dash and underscore only"
+	ensure_env
+	set_secret ONECLI_VERSION "$1"
+	say "pinned ONECLI_VERSION=$1 in $SECRETS"
+}
+
+cmd_version() {
+	resolve_urls
+	local pinned reported
+	pinned="$(pinned_version)"
+	reported="$(gateway_health)" || reported="down"
+	say "pinned:  $pinned"
+	say "gateway: $reported"
+	[ "$reported" = "down" ] && exit 1
+	return 0
+}
+
+service_container() {
+	podman ps --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" \
+		--filter "label=com.docker.compose.service=$1" --format '{{.Names}}' 2>/dev/null | head -1
+}
+
+item_count() {
+	onecli items 2>/dev/null | jq 'length' 2>/dev/null || printf 'unknown'
+}
+
+report_services() {
+	local service state
+	for service in postgres api web gateway; do
+		state="$(podman ps --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" \
+			--filter "label=com.docker.compose.service=$service" --format '{{.Status}}' 2>/dev/null | head -1)"
+		say "$(printf '%-11s' "$service") ${state:-absent}"
+		# Anything not up, or up and unhealthy, fails the check: a container that
+		# exited cleanly is still a service that is not running.
+		case "$state" in
+		Up*) case "$state" in *unhealthy*) FAILURES=$((FAILURES + 1)) ;; esac ;;
+		*) FAILURES=$((FAILURES + 1)) ;;
+		esac
+	done
+}
+
+report_health() {
+	local version
+	if version="$(gateway_health)"; then
+		say "health      ok, version $version at $HEALTH_URL"
+	else
+		say "health      FAILED, nothing answers $HEALTH_URL"
+		FAILURES=$((FAILURES + 1))
+	fi
+}
+
+report_sandbox() {
+	local version
+	[ -n "$CONTAINER" ] || CONTAINER="$(podman ps --filter label=pi-sbx.repo --format '{{.Names}}' 2>/dev/null | head -1 || true)"
+	if [ -z "$CONTAINER" ]; then
+		say "sandbox     skipped, no sandbox container is running to probe from"
+	elif version="$(sandbox_probe "$CONTAINER")"; then
+		say "sandbox     ok, version $version from $CONTAINER at $SANDBOX_HEALTH_URL"
+	else
+		say "sandbox     FAILED, $CONTAINER cannot reach $SANDBOX_HEALTH_URL"
+		FAILURES=$((FAILURES + 1))
+	fi
+}
+
+report_github() {
+	local items
+	items="$(onecli items 2>/dev/null)" || {
+		say "github app  unknown: 'onecli items' failed, so the agent credential or the gateway is not answering"
+		FAILURES=$((FAILURES + 1))
+		return
+	}
+	if printf '%s' "$items" | jq -e 'any(.[]; (.kind // "" | ascii_downcase | test("github")) or (.service // "" | ascii_downcase | test("github")) or (.name // "" | ascii_downcase | test("github")))' >/dev/null 2>&1; then
+		say "github app  registered"
+		return
+	fi
+	say "github app  pending: no GitHub item in the vault yet, the operator registers the OAuth app in the dashboard"
+}
+
+cmd_status() {
+	parse_container_arg "$@"
+	resolve_urls
+	FAILURES=0
+	if ! machine_running; then
+		say "machine     not running ($(machine_state))"
+		say "health      unreachable, the machine is down"
+		say "sandbox     unreachable, the machine is down"
+		say "egress      unknown, the machine is down"
+		say "github app  unknown, the machine is down"
+		exit 1
+	fi
+	say "machine     $(machine_state)"
+	report_services
+	report_health
+	report_sandbox
+	egress_status "$CONTAINER" || FAILURES=$((FAILURES + 1))
+	report_github
+	[ "$FAILURES" -eq 0 ] || exit 1
+}
+
+cmd_egress() {
+	parse_container_arg "$@"
+	resolve_urls
+	JSON_FAILURE=1
+	[ -n "$CONTAINER" ] || CONTAINER="$(podman ps --filter label=pi-sbx.repo --format '{{.Names}}' 2>/dev/null | head -1 || true)"
+	if egress_status "$CONTAINER"; then
+		jq -nc --arg detail "every host in $EGRESS_HOSTS answered" '{ok: true, detail: $detail}'
+		return 0
+	fi
+	fail "a host on $EGRESS_HOSTS did not answer through the gateway" "mise run onecli:up, then mise run onecli:egress"
+}
+
+# Both irreplaceable things: the volume holding the vault, and the key that
+# decrypts it. Names and sizes only, never a value.
+cmd_backup() {
+	resolve_urls
+	local stamp dest postgres code=0
+	stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+	dest="$BACKUP_DIR/$stamp"
+	[ -f "$SECRETS" ] || fail "no $SECRETS to back up"
+	postgres="$(service_container postgres)"
+	mkdir -p "$BACKUP_DIR"
+	chmod 700 "$STATE_DIR" "$BACKUP_DIR"
+	(
+		umask 077
+		mkdir -p "$dest"
+		install -m 600 "$SECRETS" "$dest/stack.env"
+		if [ -z "$postgres" ]; then
+			printf 'no running postgres container to dump\n' >&2
+			exit 3
+		fi
+		podman exec "$postgres" pg_dumpall --clean -U onecli 2>/dev/null | gzip >"$dest/vault.sql.gz" || exit 4
+	) || code=$?
+	chmod 700 "$dest"
+	if [ "$code" -ne 0 ]; then
+		fail "the dump failed after the key was copied to $dest/stack.env: no running postgres container, or pg_dumpall failed"
+	fi
+	say "backup: $dest"
+	say "  stack.env      $(du -h "$dest/stack.env" | cut -f1)  the key itself, so keep this directory off this machine"
+	say "  vault.sql.gz   $(du -h "$dest/vault.sql.gz" | cut -f1)  the postgres volume"
+}
+
+# Bump the pin, bring the stack up, prove the vault survived, and report the
+# version the gateway says it is. Does not revert the pin on success: an upgrade
+# is meant to stay.
+cmd_upgrade() {
+	[ $# -ge 1 ] || fail "usage: onecli-stack upgrade <version>"
+	valid_value "$1" || fail "'$1' is not a version: letters, digits, dot, dash and underscore only"
+	resolve_urls
+	ensure_env
+	local want="$1" from items_before items_after volume
+	from="$(pinned_version)"
+	[ "$want" != "$from" ] || fail "already pinned to $want"
+	items_before="$(item_count)"
+	say "backup before touching the stack:"
+	cmd_backup
+	set_secret ONECLI_VERSION "$want"
+	say "pinned ONECLI_VERSION=$from -> $want"
+	# A subshell so a failed start can put the pin back instead of exiting here.
+	# Traps do not survive into a subshell, so the lock release is re-armed inside
+	# it, and the version is read again outside, where the subshell cannot set it.
+	if ! (
+		trap release_lock EXIT
+		with_lock locked_bring_up
+	); then
+		set_secret ONECLI_VERSION "$from"
+		fail "the stack did not come up on $want, so the pin is back at $from; the backup above still holds the old vault"
+	fi
+	GATEWAY_VERSION="$(gateway_health)" || GATEWAY_VERSION=""
+	if [ "$GATEWAY_VERSION" != "$want" ]; then
+		set_secret ONECLI_VERSION "$from"
+		fail "the gateway still reports $GATEWAY_VERSION after pinning $want, so the pin is back at $from"
+	fi
+	volume="$(podman volume ls --filter "name=^${COMPOSE_PROJECT}_pgdata\$" --format '{{.Name}}')"
+	[ -n "$volume" ] || fail "the vault volume is gone after the upgrade; restore it from the backup above"
+	items_after="$(item_count)"
+	say "vault volume: $volume still present"
+	say "vault items:  $items_before before, $items_after after"
+	[ "$items_before" = "$items_after" ] || say "WARNING: the item count changed; check the vault in the dashboard"
+	say "gateway reports $GATEWAY_VERSION"
+	say "to go back: onecli-stack pin $from && onecli-stack apply"
+}
+
+# The fresh-boot path: one LaunchAgent that runs `ensure` at login. No KeepAlive,
+# because that would fight a deliberate `onecli-stack down`.
+cmd_autostart() {
+	local action="${1:-status}"
+	case "$action" in
+	install)
+		mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+		cat >"$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.hoshsadiq.onecli-stack</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$ROOT/bin/onecli-stack</string>
+    <string>up</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>ONECLI_STACK_QUIET</key>
+    <string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/onecli-stack.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/onecli-stack.err</string>
+</dict>
+</plist>
+EOF
+		launchctl bootout "gui/$(id -u)/com.hoshsadiq.onecli-stack" >/dev/null 2>&1 || true
+		launchctl bootstrap "gui/$(id -u)" "$PLIST"
+		say "installed $PLIST: 'onecli-stack ensure' runs at login"
+		if [ "$ROOT" != "$HOME/dot_files" ]; then
+			say "note: this job points into $ROOT. Run the task from $HOME/dot_files after this branch merges, so it survives the checkout going away."
+		fi
+		;;
+	remove)
+		launchctl bootout "gui/$(id -u)/com.hoshsadiq.onecli-stack" >/dev/null 2>&1 || true
+		rm -f "$PLIST"
+		say "removed the login job"
+		;;
+	status)
+		if [ -f "$PLIST" ]; then
+			say "installed: $PLIST"
+			launchctl print "gui/$(id -u)/com.hoshsadiq.onecli-stack" 2>/dev/null | sed -n '1,4p'
+		else
+			say "not installed; 'onecli-stack autostart install' adds the login job"
+		fi
+		;;
+	*) fail "usage: onecli-stack autostart install|remove|status" ;;
+	esac
+}
+
+cmd_probe() {
+	parse_container_arg "$@"
+	resolve_urls
+	JSON_FAILURE=1
+	local version
+	if [ -n "$CONTAINER" ]; then
+		version="$(sandbox_probe "$CONTAINER")" || version=""
+	else
+		version="$(gateway_health)" || version=""
+	fi
+	if [ -z "$version" ]; then
+		if [ -n "$CONTAINER" ]; then
+			fail "$CONTAINER cannot reach $SANDBOX_HEALTH_URL" "podman rm -f $CONTAINER, then restart pi"
+		fi
+		fail "nothing answers $HEALTH_URL" "mise run onecli:up"
+	fi
+	report_ok "$version"
+}
+
+usage() {
+	# stdout, so `--help | less` shows it.
+	cat <<'EOF'
+onecli-stack: the OneCLI stack, as this machine runs it
+
+  ensure [--from-container NAME]   the whole credential chain, probe first, fail closed
+  probe [--from-container NAME]    exit 0 with the version when the gateway answers
+  up                               start the machine and the stack, return once healthy
+  apply                            make the running stack match the pin, then report health
+  down [compose args]              stop the stack, keeping the vault volume
+  status [--container NAME]        health from the host and from inside a sandbox
+  egress [--container NAME]        fetch every host in egress-hosts.txt through the gateway
+  version                          the pinned version and the one the gateway reports
+  env                              create the secrets file and the compose symlink
+  adopt                            rebuild the secrets file from the running stack
+  pin <version>                    change ONECLI_VERSION in the secrets file
+  backup                           copy the key and dump the vault volume
+  upgrade <version>                backup, bump, up, prove the vault survived
+  autostart install|remove|status  the login job
+EOF
+}
+
+main() {
+	local command="${1:-}"
+	[ $# -gt 0 ] && shift
+	trap release_lock EXIT
+	case "$command" in
+	ensure) ensure "$@" ;;
+	probe) cmd_probe "$@" ;;
+	up) cmd_up "$@" ;;
+	apply) cmd_apply "$@" ;;
+	down) cmd_down "$@" ;;
+	status) cmd_status "$@" ;;
+	egress) cmd_egress "$@" ;;
+	version) cmd_version "$@" ;;
+	env) cmd_env ;;
+	adopt) adopt "$@" ;;
+	pin) cmd_pin "$@" ;;
+	backup) cmd_backup "$@" ;;
+	upgrade) cmd_upgrade "$@" ;;
+	autostart) cmd_autostart "$@" ;;
+	"" | -h | --help | help) usage ;;
+	*) usage; exit 2 ;;
+	esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi

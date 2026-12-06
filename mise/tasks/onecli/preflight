@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Run the credential chain a pi session runs before it provisions a sandbox"
+
+set -Eeuo pipefail
+
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" ensure "$@"

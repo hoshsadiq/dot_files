@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Back up, move ONECLI_VERSION to the version given, and prove the vault survived"
+#MISE depends=["onecli:env"]
+
+set -Eeuo pipefail
+
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" upgrade "$@"

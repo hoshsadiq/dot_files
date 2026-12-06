@@ -1,0 +1,54 @@
+# Hosts that must keep answering, checked by `onecli-stack` and nothing else.
+#
+# This list refuses nothing. Every request from a sandbox goes to the gateway,
+# whatever host it names, because the proxy environment is set at container
+# creation and a client that honours it has no other route out.
+# What this file does today is prove reachability: `mise run onecli:status`
+# fetches each host below from inside a sandbox, through the gateway, so a host
+# that stopped answering fails a check instead of a build three days later.
+#
+# A host missing from this list is still proxied. It is simply not checked.
+#
+# One host per line, no scheme, no port, no wildcards. A `#` starts a comment.
+
+# JavaScript
+registry.npmjs.org
+
+# Python
+pypi.org
+files.pythonhosted.org
+
+# Rust
+crates.io
+static.crates.io
+index.crates.io
+
+# Go: the module proxy, the checksum database, and the toolchain download
+proxy.golang.org
+sum.golang.org
+storage.googleapis.com
+go.dev
+dl.google.com
+
+# What mise itself downloads from: its version index, releases, and the
+# binaries a release attaches
+mise-versions.jdx.dev
+github.com
+api.github.com
+codeload.github.com
+raw.githubusercontent.com
+objects.githubusercontent.com
+
+# GitLab, including its container registry
+gitlab.com
+registry.gitlab.com
+
+# Container registries
+registry-1.docker.io
+auth.docker.io
+production.cloudflare.docker.com
+ghcr.io
+pkg-containers.githubusercontent.com
+
+# Node downloads, named by pipelines that do not use mise
+nodejs.org

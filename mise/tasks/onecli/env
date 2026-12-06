@@ -1,24 +1,6 @@
 #!/usr/bin/env bash
-#MISE description="Create the OneCLI .env with fresh secrets, never overwriting one"
+#MISE description="Create the OneCLI secrets file once, never overwriting it"
 
 set -Eeuo pipefail
 
-DIR="${MISE_PROJECT_ROOT:-$PWD}/compose/onecli"
-
-main() {
-	local target="$DIR/.env"
-	if [ -f "$target" ]; then
-		printf 'keeping the existing %s\n' "$target"
-		return 0
-	fi
-	(umask 077 && sed -e "s|^SECRET_ENCRYPTION_KEY=$|SECRET_ENCRYPTION_KEY=$(openssl rand -base64 32)|" \
-		-e "s|^GATEWAY_INTERNAL_SECRET=$|GATEWAY_INTERNAL_SECRET=$(openssl rand -base64 32)|" \
-		-e "s|^CREDENTIAL_PEPPER_SECRET=$|CREDENTIAL_PEPPER_SECRET=$(openssl rand -base64 32)|" \
-		-e "s|^BETTER_AUTH_SECRET=$|BETTER_AUTH_SECRET=$(openssl rand -base64 32)|" \
-		-e "s|^POSTGRES_PASSWORD=$|POSTGRES_PASSWORD=$(openssl rand -hex 24)|" \
-		"$DIR/.env.example" >"$target")
-	printf 'wrote %s\n' "$target"
-	printf 'back it up: SECRET_ENCRYPTION_KEY cannot be recovered\n'
-}
-
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" env "$@"

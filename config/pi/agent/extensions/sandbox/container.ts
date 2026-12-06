@@ -80,6 +80,10 @@ const SECRETS = [
 	".config/containers",
 	// The agent's own credential. The certificates beside it are meant to be mounted.
 	".config/onecli/agent.env",
+	// The stack's own secrets: the key that decrypts the vault, and the backups
+	// that hold a copy of that key beside a dump of the whole database.
+	".config/onecli/stack.env",
+	".config/onecli/backups",
 	// The managing key: it can mint an agent for any vault.
 	".onecli",
 	// Credential stores for the CLIs the proxy serves.
@@ -285,6 +289,33 @@ function credentialAllowed(resolved: string): boolean {
 	});
 }
 
+/**
+ * A credential is the one kind that beats the deny list, because its own list is
+ * narrower: CREDENTIAL_ROOTS names every root it may mount, so a denied entry
+ * here still has to be on that list.
+ */
+function credentialMount(
+	entry: { path: string; required: boolean },
+	absolute: string,
+	resolved: string | undefined,
+	warnings: string[],
+): Mount | undefined {
+	// The allow list is decided first, so a path it does not know is refused by
+	// name whether or not it is on disk. Otherwise an absent secret reads as
+	// "does not exist" and, when the entry is required, throws instead.
+	if (!credentialAllowed(resolved ?? absolute)) {
+		warnings.push(`${entry.path} refused: not a known credential path`);
+		return undefined;
+	}
+	if (!resolved) {
+		if (entry.required) throw new SandboxUnavailableError(`sandbox mount source does not exist: ${entry.path}`);
+		warnings.push(`skipped: ${entry.path} does not exist on this host`);
+		return undefined;
+	}
+	warnings.push(`mounted credential ${entry.path} read-only`);
+	return { source: resolved, destination: containerDestination(absolute) };
+}
+
 export function resolveReadOnlyMounts(
 	entries: Array<{ path: string; required: boolean; credential?: boolean }>,
 ): MountResolution {
@@ -293,23 +324,21 @@ export function resolveReadOnlyMounts(
 	for (const entry of entries) {
 		const absolute = resolve(entry.path.startsWith("~") ? join(homedir(), entry.path.slice(1)) : entry.path);
 		const resolved = hostPath(absolute);
+		if (entry.credential) {
+			const mount = credentialMount(entry, absolute, resolved, warnings);
+			if (mount) mounts.push(mount);
+			continue;
+		}
+		// Everything else is held to the deny list, whether or not it is on disk, so
+		// a config that names a secret is told off now rather than when it appears.
+		const reason = refusalReason(absolute, resolved ?? absolute);
+		if (reason) {
+			warnings.push(`${entry.path} ${reason}`);
+			continue;
+		}
 		if (!resolved) {
 			if (entry.required) throw new SandboxUnavailableError(`sandbox mount source does not exist: ${entry.path}`);
 			warnings.push(`skipped: ${entry.path} does not exist on this host`);
-			continue;
-		}
-		if (entry.credential) {
-			if (!credentialAllowed(resolved)) {
-				warnings.push(`${entry.path} refused: not a known credential path`);
-				continue;
-			}
-			mounts.push({ source: resolved, destination: containerDestination(absolute) });
-			warnings.push(`mounted credential ${entry.path} read-only`);
-			continue;
-		}
-		const reason = refusalReason(absolute, resolved);
-		if (reason) {
-			warnings.push(`${entry.path} ${reason}`);
 			continue;
 		}
 		mounts.push({ source: resolved, destination: containerDestination(absolute) });
@@ -370,8 +399,19 @@ function gatewayEnv(values: Record<string, string>, proxy: string, placed: Place
 		NODE_EXTRA_CA_CERTS: placed.nodeCa,
 		ONECLI_API_HOST: containerApiHost(values.ONECLI_API_HOST),
 	};
-	if (values.NO_PROXY) env.NO_PROXY = values.NO_PROXY;
+	// The sandbox's calls to this machine must not go through the gateway: the
+	// gateway refuses private destinations, so a proxied call to the OneCLI api
+	// on 10256 comes back as a refusal that looks like an outage.
+	const noProxy = directHosts(values.NO_PROXY);
+	env.NO_PROXY = noProxy;
+	env.no_proxy = noProxy;
 	return env;
+}
+
+/** Everything that must never be proxied, whichever agent file wrote it. */
+function directHosts(configured: string | undefined): string {
+	const hosts = [...(configured ?? "").split(","), "localhost", "127.0.0.1", "host.containers.internal"];
+	return [...new Set(hosts.map((host) => host.trim()).filter(Boolean))].join(",");
 }
 
 /**

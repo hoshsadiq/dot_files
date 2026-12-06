@@ -4,6 +4,9 @@ sops = "latest"
 age = "latest"
 # Signs in to the self-hosted stack in compose/onecli and mints connect tokens.
 "github:onecli/onecli-cli" = "3.7.0"
+# bin/onecli-stack reads every service answer through jq, so the stack's status
+# and its refusals depend on it being here.
+"github:jqlang/jq" = "latest"
 # Backend providers. mise installs these only when a config declares them, and
 # without them the pipx: and go: entries below fail to resolve inside the
 # sandbox even though both are present.

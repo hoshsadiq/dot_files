@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Fetch every host in config/onecli/egress-hosts.txt from inside a sandbox"
+
+set -Eeuo pipefail
+
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" egress "$@"

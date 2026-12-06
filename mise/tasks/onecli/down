@@ -3,10 +3,4 @@
 
 set -Eeuo pipefail
 
-DIR="${MISE_PROJECT_ROOT:-$PWD}/compose/onecli"
-
-main() {
-	(cd "$DIR" && docker compose down "$@")
-}
-
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" down "$@"

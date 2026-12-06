@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Make the running stack match the pinned ONECLI_VERSION"
+#MISE depends=["onecli:env"]
+
+set -Eeuo pipefail
+
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" apply "$@"

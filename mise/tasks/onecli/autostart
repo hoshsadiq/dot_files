@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Install, remove or show the login job that brings the stack up"
+
+set -Eeuo pipefail
+
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" autostart "$@"

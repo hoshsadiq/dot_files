@@ -7,9 +7,69 @@ import {
 	onecliObstacle,
 	resolveOnecli,
 	SandboxUnavailableError,
+	type OneCLISetup,
+	type SandboxNames,
 	type SandboxSettings,
 	sandboxNames,
 } from "./container.ts";
+import { resolveStackCommand, runStack } from "./onecli-preflight.ts";
+
+type Status = (line: string) => void;
+type Notify = (message: string, level: "warning" | "error") => void;
+
+function refuse(detail: string, fix?: string): SandboxUnavailableError {
+	return new SandboxUnavailableError(`${detail}${fix ? `. By hand: ${fix}` : ""}`);
+}
+
+/** The seam ships in the repo that installs this extension, so find it once. */
+function seam(): string {
+	const command = resolveStackCommand();
+	if (!command) {
+		throw refuse(
+			"the OneCLI stack command bin/onecli-stack is missing from the checkout that installs this extension",
+			"git -C ~/dot_files pull, so the checkout has it",
+		);
+	}
+	return command;
+}
+
+/**
+ * The whole credential chain, settled before a container exists, because the
+ * proxy environment is fixed at creation. A session with no agent file has
+ * nothing to wire, and keeps its warning instead of refusing bash.
+ */
+async function gatewayChain(onecli: OneCLISetup, status: Status): Promise<OneCLISetup | undefined> {
+	if (!onecli.env) return undefined;
+	const result = await runStack(seam(), ["ensure"], status);
+	if (!result.ok) throw refuse(result.detail ?? "the OneCLI stack is not up", result.fix);
+	return onecli;
+}
+
+/** A created container still has to reach the gateway the environment names. */
+async function reachableFrom(container: string, status: Status): Promise<void> {
+	const result = await runStack(seam(), ["probe", "--from-container", container], status);
+	if (!result.ok) throw refuse(result.detail ?? "the gateway is unreachable", result.fix);
+}
+
+/**
+ * Reusing a container keeps its old mounts and its old image, so the credential
+ * path is offered only when the container can use it. Half a gateway fails in
+ * ways that look like anything but a gateway.
+ */
+async function announceGateway(names: SandboxNames, onecli: OneCLISetup, notify: Notify): Promise<void> {
+	if (onecli.warning) {
+		notify(`Sandbox gateway: ${onecli.warning}`, "warning");
+		return;
+	}
+	const obstacle = await onecliObstacle(names, onecli);
+	if (obstacle) {
+		notify(
+			`Sandbox gateway: ${names.container} ${obstacle}, so this session has no credential path. ` +
+				`Run \`podman rm -f ${names.container}\`, then restart pi.`,
+			"warning",
+		);
+	}
+}
 
 /**
  * Routes the `bash` tool and `!` commands into a per-repo Podman container.
@@ -50,9 +110,11 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_event, ctx) => {
+		const status: Status = (line) => ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("muted", `Sandbox: ${line}`));
+		const notify: Notify = (message, level) => ctx.ui.notify(message, level);
 		if (configError) {
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("error", "Sandbox: misconfigured"));
-			ctx.ui.notify(`Sandbox unavailable, bash will refuse to run: ${configError}`, "error");
+			notify(`Sandbox unavailable, bash will refuse to run: ${configError}`, "error");
 			return;
 		}
 		try {
@@ -60,35 +122,22 @@ export default function (pi: ExtensionAPI) {
 			const names = sandboxNames(workspace, resolved);
 			const onecli = resolveOnecli(resolved);
 			operations = createSandboxBashOperations(names);
-			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("muted", `Sandbox: starting ${names.container}`));
+			status(`starting ${names.container}`);
 			// The credential path is part of preparation, so a command that starts
 			// before it is settled waits rather than running unauthenticated.
 			preparation = (async () => {
-				const warnings = await ensureSandbox(names, resolved, onecli);
+				const gateway = await gatewayChain(onecli, status);
+				const warnings = await ensureSandbox(names, resolved, gateway);
+				if (gateway) await reachableFrom(names.container, status);
 				ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
-				for (const warning of warnings) ctx.ui.notify(`Sandbox mount ${warning}`, "warning");
-				// Reusing a container keeps its old mounts and its old image, so the
-				// credential path is offered only when the container can use it. Half
-				// a gateway fails in ways that look like anything but a gateway.
-				const obstacle = await onecliObstacle(names, onecli);
-				if (onecli.warning) {
-					ctx.ui.notify(`Sandbox gateway: ${onecli.warning}`, "warning");
-					return;
-				}
-				if (obstacle) {
-					ctx.ui.notify(
-						`Sandbox gateway: ${names.container} ${obstacle}, so this session has no credential path. ` +
-							`Run \`podman rm -f ${names.container}\`, then restart pi.`,
-						"warning",
-					);
-					return;
-				}
+				for (const warning of warnings) notify(`Sandbox mount ${warning}`, "warning");
+				await announceGateway(names, gateway ?? onecli, notify);
 			})();
 			await preparation;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("error", "Sandbox: unavailable"));
-			ctx.ui.notify(`Sandbox unavailable, bash will refuse to run: ${message}`, "error");
+			notify(`Sandbox unavailable, bash will refuse to run: ${message}`, "error");
 		}
 	});
 
