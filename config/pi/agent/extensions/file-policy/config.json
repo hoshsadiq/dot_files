@@ -28,7 +28,7 @@
 		"~/dot_files/config/agent",
 		"~/.local/share/mise/installs/npm-earendil-works-pi-coding-agent"
 	],
-	"readWriteAllow": ["$TMPDIR/pi-scratch"],
+	"readWriteAllow": ["$TMPDIR/pi-scratch", "$TMPDIR/pi-subagents-uid-*"],
 	"globalPolicy": "~/.pi/agent/file-policy.json",
 	"projectPolicy": "file-policy.json",
 	"logPath": "~/.pi/agent/file-policy.log"

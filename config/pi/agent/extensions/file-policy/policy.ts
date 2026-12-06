@@ -89,6 +89,16 @@ export function newGrants(): Grants {
 	return { files: new Set(), dirs: new Set() };
 }
 
+/**
+ * A trailing star matches by prefix. The subagent runner names its scratch
+ * root after the uid, so the path carries a number a config cannot know.
+ */
+export function allowRoots(roots: string[], candidate: string): boolean {
+	return roots.some((root) =>
+		root.endsWith("*") ? candidate.startsWith(root.slice(0, -1)) : allowContains(root, candidate),
+	);
+}
+
 /** Scratch directories are written as $TMPDIR/... in config, and differ per host. */
 export function expandTmpdir(text: string): string {
 	return text.startsWith("$TMPDIR/") ? join(tmpdir(), text.slice("$TMPDIR/".length)) : text;
@@ -405,7 +415,7 @@ const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
  */
 function readOnlyAllowed(policy: Policy, candidate: Candidate): boolean {
 	if (!READ_ONLY_TOOLS.has(candidate.tool)) return false;
-	return policy.readOnlyAllow.some((root) => allowContains(root, candidate.path));
+	return allowRoots(policy.readOnlyAllow, candidate.path);
 }
 
 /**
@@ -413,7 +423,7 @@ function readOnlyAllowed(policy: Policy, candidate: Candidate): boolean {
  * tell a session to stage its work there, so both reading and writing pass.
  */
 function scratchAllowed(policy: Policy, candidate: Candidate): boolean {
-	return policy.readWriteAllow.some((root) => allowContains(root, candidate.path));
+	return allowRoots(policy.readWriteAllow, candidate.path);
 }
 
 export function decide(policy: Policy, candidate: Candidate, projectRoot: string, grants: Grants): Verdict {
