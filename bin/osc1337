@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Emit iTerm2 OSC 1337 inline images for FILEs — the protocol Ghostty parses and discards.
+
+    osc1337 shot.png          # garbage in Ghostty
+    oscshim osc1337 shot.png  # renders, because oscshim rewrites it to kitty
+
+Useful as the "before" half of a smoke test, and for terminals that do speak iTerm2.
+"""
+
+import base64
+import os
+import sys
+
+
+def emit(path: str, out) -> None:
+    with open(path, "rb") as f:
+        payload = base64.b64encode(f.read()).decode()
+    name = base64.b64encode(os.path.basename(path).encode()).decode()
+    size = os.path.getsize(path)
+    out.write(f"\033]1337;File=inline=1;size={size};name={name}:{payload}\007")
+
+
+def main() -> int:
+    args = [a for a in sys.argv[1:] if a != "--"]
+    if not args:
+        print(__doc__, file=sys.stderr)
+        return 2
+    missing = [p for p in args if not os.path.isfile(p)]
+    if missing:
+        print(f"osc1337: no such file: {' '.join(missing)}", file=sys.stderr)
+        return 1
+    for path in args:
+        emit(path, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# bib-apa — BibTeX to an APA 7th edition reference list.
+#
+# Pandoc renders it, using the official APA CSL from the Citation Style
+# Language project. That file is not built into pandoc, so the first run
+# downloads it into ${XDG_CACHE_HOME:-~/.cache}/bib-apa/apa.csl and later runs
+# reuse it.
+#
+# Requires: bash 4.4+, pandoc 2.11+, curl or wget for the first run.
+# Exit codes: 0 success, 1 runtime error, 2 bad usage.
+set -Eeuo pipefail
+shopt -s inherit_errexit
+IFS=$'\n\t'
+
+readonly PROG='bib-apa'
+readonly VERSION='1.0.0'
+readonly DEFAULT_FORMAT='markdown'
+readonly TEXT_FORMATS=(markdown plain html)
+readonly BINARY_FORMATS=(docx rtf)
+readonly CSL_URL='https://raw.githubusercontent.com/citation-style-language/styles/master/apa.csl'
+readonly CSL_FETCH_TIMEOUT=30
+
+INPUT=''
+FORMAT="$DEFAULT_FORMAT"
+OUTPUT=''
+
+usage() {
+  printf '%s\n' \
+    "usage: $PROG FILE.bib [options]" \
+    '' \
+    'Convert a BibTeX file into an APA 7th edition reference list.' \
+    '' \
+    'options:' \
+    '  -f, --format FORMAT   markdown (default), plain, html, docx, rtf' \
+    '  -o, --output FILE     write to FILE instead of stdout' \
+    '  -h, --help            this message' \
+    '  -V, --version         print the version' \
+    '' \
+    'examples:' \
+    "  $PROG refs.bib                      markdown, italics preserved" \
+    "  $PROG refs.bib -f docx -o refs.docx Word document, ready to paste" \
+    "  $PROG refs.bib -f plain             markup stripped"
+}
+
+die() {
+  printf '%s: %s\n' "$PROG" "$1" >&2
+  exit "${2:-1}"
+}
+
+warn() {
+  printf '%s: %s\n' "$PROG" "$1" >&2
+}
+
+require_command() {
+  command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
+}
+
+parse_args() {
+  while (($#)); do
+    case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    -V | --version)
+      printf '%s %s\n' "$PROG" "$VERSION"
+      exit 0
+      ;;
+    -f | --format)
+      (($# >= 2)) || die "option $1 needs a value" 2
+      FORMAT="$2"
+      shift 2
+      ;;
+    -o | --output)
+      (($# >= 2)) || die "option $1 needs a value" 2
+      OUTPUT="$2"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      die "unknown option: $1" 2
+      ;;
+    *)
+      [[ -z $INPUT ]] || die 'only one .bib file can be given' 2
+      INPUT="$1"
+      shift
+      ;;
+    esac
+  done
+
+  if [[ -z $INPUT && $# -gt 0 ]]; then
+    INPUT="$1"
+  fi
+
+  [[ -n $INPUT ]] || {
+    usage >&2
+    exit 2
+  }
+}
+
+validate_input() {
+  [[ -r $INPUT ]] || die "cannot read $INPUT"
+
+  local known
+  for known in "${TEXT_FORMATS[@]}" "${BINARY_FORMATS[@]}"; do
+    [[ $FORMAT == "$known" ]] && return 0
+  done
+  die "unsupported format: $FORMAT (try markdown, plain, html, docx or rtf)" 2
+}
+
+download() {
+  local target="$1"
+
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --max-time "$CSL_FETCH_TIMEOUT" -o "$target" "$CSL_URL" ||
+      die "could not download the APA CSL from $CSL_URL"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T "$CSL_FETCH_TIMEOUT" -O "$target" "$CSL_URL" ||
+      die "could not download the APA CSL from $CSL_URL"
+  else
+    die 'needs curl or wget to fetch the APA CSL on first run'
+  fi
+}
+
+fetch_csl() {
+  local target="$1" tmp
+  tmp="$(mktemp "${target}.XXXXXX")"
+  trap 'rm -f -- "$tmp"' EXIT
+
+  download "$tmp"
+
+  mv -f -- "$tmp" "$target"
+  trap - EXIT
+}
+
+ensure_csl() {
+  local csl
+  csl="${XDG_CACHE_HOME:-$HOME/.cache}/bib-apa/apa.csl"
+
+  if [[ ! -s $csl ]]; then
+    mkdir -p -- "$(dirname -- "$csl")"
+    warn 'fetching the APA CSL, this happens once'
+    fetch_csl "$csl"
+  fi
+
+  printf '%s' "$csl"
+}
+
+# pandoc drops every entry that is not cited, so tell it that all of them are.
+emit_nocite() {
+  printf '%s\n' '---' 'nocite: "@*"' '---'
+}
+
+render() {
+  local csl="$1"
+  pandoc --citeproc \
+    --bibliography="$INPUT" \
+    --csl="$csl" \
+    --to "$FORMAT" \
+    --wrap=none
+}
+
+# Markdown arrives as one fenced div per entry. The fences are invisible when
+# rendered but become noise once the list is pasted into a document.
+strip_div_fences() {
+  if [[ $FORMAT == 'markdown' ]]; then
+    sed -E '/^:{3,}/d'
+  else
+    cat
+  fi
+}
+
+build() {
+  local csl
+  csl="$(ensure_csl)"
+  emit_nocite | render "$csl" | strip_div_fences
+}
+
+main() {
+  parse_args "$@"
+  validate_input
+  require_command pandoc
+
+  if [[ -n $OUTPUT ]]; then
+    build >"$OUTPUT"
+    printf 'wrote %s\n' "$OUTPUT" >&2
+  else
+    build
+  fi
+}
+
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi
