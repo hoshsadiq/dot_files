@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+#MISE description="Install the macOS appearance watcher from its notarised release and wire our io script into it"
+
+# Replaces the polling LaunchAgent that ran bin/alacritty-theme-switcher.sh.
+# The watcher binary comes from the project's notarised release zip, so there is
+# no Swift build here; only the launchd plist is rendered, from the template in
+# that zip, because its placeholders are the absolute paths of this machine.
+#
+# The pinned version is the --tag in config/zsh/zimrc, so bumping the plugin and
+# the watcher stays one edit. Idempotent; re-run after a version bump.
+
+set -euo pipefail
+
+DOT_FILES="${DOT_FILES:-$HOME/dot_files}"
+ZIMRC="$DOT_FILES/config/zsh/zimrc"
+ZIM_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/zim"
+DISPATCH="$ZIM_HOME/modules/zsh-appearance-control/bin/appearance-dispatch"
+IO_CMD="$DOT_FILES/bin/appearance-io.zsh"
+BIN_DIR="$HOME/.local/bin"
+WATCHER="$BIN_DIR/zac-watch-macos"
+AGENTS_DIR="$HOME/Library/LaunchAgents"
+LOG_DIR="$HOME/Library/Logs"
+CACHE_DIR="${ZAC_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zac}"
+LABEL="com.github.alberti42.zac-watch-macos"
+PLIST="$AGENTS_DIR/$LABEL.plist"
+OLD_LABEL="com.alacritty.theme-switcher"
+OLD_PLIST="$AGENTS_DIR/$OLD_LABEL.plist"
+RECHECK_LABEL="com.hoshsadiq.zac-recheck"
+RECHECK_PLIST="$AGENTS_DIR/$RECHECK_LABEL.plist"
+RECHECK_BIN="$DOT_FILES/bin/zac-recheck"
+# launchd gives a job a bare PATH. The watcher itself needs none of this, but
+# our io script calls k9s, herdr, jq and git, so the usual macOS paths go in.
+AGENT_PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+REV=$(sed -nE 's|^.*zmodule[[:space:]]+alberti42/zsh-appearance-control.*--tag[[:space:]]+([^[:space:]]+).*|\1|p' "$ZIMRC" | head -1)
+if [[ -z "$REV" ]]; then
+  echo "error: no pinned tag for zsh-appearance-control in $ZIMRC" >&2
+  exit 1
+fi
+
+if [[ ! -x "$DISPATCH" ]]; then
+  echo "error: $DISPATCH is missing." >&2
+  echo "       Open a new shell so zim clones the module, then re-run this task." >&2
+  exit 1
+fi
+
+if [[ ! -x "$IO_CMD" ]]; then
+  echo "error: $IO_CMD is missing or not executable" >&2
+  exit 1
+fi
+
+if [[ ! -x "$RECHECK_BIN" ]]; then
+  echo "error: $RECHECK_BIN is missing or not executable" >&2
+  exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+echo "==> downloading zac-watch-macos $REV"
+curl -fsSL -o "$tmp/zac.zip" \
+  "https://github.com/alberti42/zsh-appearance-control/releases/download/$REV/zac-watch-macos-universal.zip"
+unzip -qo "$tmp/zac.zip" -d "$tmp"
+
+mkdir -p "$BIN_DIR" "$AGENTS_DIR" "$LOG_DIR"
+install -m 755 "$tmp/zac-watch-macos-universal/zac-watch-macos" "$WATCHER"
+
+echo "==> rendering $PLIST"
+sed -e "s|@WATCHER_BIN@|$WATCHER|g" \
+  -e "s|@DISPATCH_BIN@|$DISPATCH|g" \
+  -e "s|@IO_CMD@|$IO_CMD|g" \
+  -e "s|@PATH@|$AGENT_PATH|g" \
+  -e "s|@CACHE_DIR@|$CACHE_DIR|g" \
+  -e "s|@LOG_DIR@|$LOG_DIR|g" \
+  "$tmp/zac-watch-macos-universal/com.github.alberti42.zac-watch-macos.plist.in" >"$PLIST"
+chmod 644 "$PLIST"
+
+echo "==> rendering $RECHECK_PLIST"
+sed -e "s|__RECHECK__|$RECHECK_BIN|g" \
+  -e "s|__WATCHER__|$WATCHER|g" \
+  -e "s|__DISPATCH__|$DISPATCH|g" \
+  -e "s|__IO_CMD__|$IO_CMD|g" \
+  -e "s|__AGENT_PATH__|$AGENT_PATH|g" \
+  -e "s|__LOG_DIR__|$LOG_DIR|g" \
+  "$DOT_FILES/config/launchd/$RECHECK_LABEL.plist" >"$RECHECK_PLIST"
+chmod 644 "$RECHECK_PLIST"
+
+if [[ -f "$OLD_PLIST" ]]; then
+  echo "==> removing the polling agent ($OLD_LABEL)"
+  launchctl bootout "gui/$(id -u)/$OLD_LABEL" 2>/dev/null || true
+  rm -f "$OLD_PLIST"
+fi
+
+# launchd keeps the old registration briefly after a bootout, and a bootstrap
+# during that window fails with `Bootstrap failed: 5: Input/output error`. So wait
+# for the label to disappear, then retry the bootstrap a few times.
+load_agent() {
+  local label=$1 plist=$2 attempt
+  echo "==> (re)loading $label"
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  for attempt in {1..25}; do
+    launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break
+    sleep 0.2
+  done
+  for attempt in {1..5}; do
+    launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && return 0
+    sleep 1
+  done
+  echo "error: could not load $plist" >&2
+  return 1
+}
+
+load_agent "$LABEL" "$PLIST"
+load_agent "$RECHECK_LABEL" "$RECHECK_PLIST"
+
+echo
+echo "watcher:  $WATCHER ($REV)"
+echo "dispatcher: $DISPATCH"
+echo "io script: $IO_CMD"
+echo "log:      $LOG_DIR/zac-watch-macos.log"
+echo "cache:    $CACHE_DIR/appearance"

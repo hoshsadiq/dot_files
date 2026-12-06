@@ -49,7 +49,6 @@ uv = "latest"
 "github:minamijoyo/hcledit" = "latest"
 "github:kaushiksrini/parqeye" = "latest"
 "github:Genymobile/scrcpy" = "latest"
-vault = "latest"
 "github:huseyinbabal/taws" = "latest"
 "github:Mikescher/better-docker-ps" = "latest"
 "npm:typescript-language-server" = "latest"
@@ -57,7 +56,6 @@ vault = "latest"
 "github:cert-manager/cmctl" = "latest"
 "github:tmccombs/hcl2json" = "latest"
 "github:owenthereal/upterm" = "latest"
-gemini = "latest"
 "go:sigs.k8s.io/kubectl-validate" = "latest"
 yamllint = "latest"
 "npm:@earendil-works/pi-coding-agent" = "latest"
@@ -84,6 +82,17 @@ rclone = "latest"
 "github:j178/prek" = "latest"
 "npm:@ikigai-digital/lightspeed" = "latest"
 pandoc = "latest"
+"pipx:lizard" = "latest"
+"github:cloudflare/cloudflared" = "latest"
+"github:erkamyaman/rust-anything" = "2.0.2"
+"github:stern/stern"= { version = "latest", postinstall = """
+mkdir -p $MISE_TOOL_INSTALL_PATH/functions
+stern --completion=zsh > "$MISE_TOOL_INSTALL_PATH/functions/_stern"
+""" }
+"github:MichaelKinsy/PiG" = "0.5.3"
+"go:github.com/fzipp/gocyclo/cmd/gocyclo" = "latest"
+"github:gfire-sigs/gvx" = "latest"
+"github:onecli/onecli-cli" = "3.7.0"
 
 [tools."github:herdrdev/herdr"]
 version = "latest"
@@ -138,7 +147,7 @@ version = "latest"
 asset_pattern = "opencode-darwin-arm64*"
 postinstall = """
 mkdir -p $MISE_TOOL_INSTALL_PATH/functions
-opencode completion zsh > "$MISE_TOOL_INSTALL_PATH/functions/_opencode"
+opencode --completions zsh > "$MISE_TOOL_INSTALL_PATH/functions/_opencode"
 """
 
 [tools."loki-logcli"]
@@ -223,13 +232,6 @@ version = "latest"
 postinstall = """
 mkdir -p $MISE_TOOL_INSTALL_PATH/functions
 kubectl completion zsh > "$MISE_TOOL_INSTALL_PATH/functions/_kubectl"
-"""
-
-[tools."github:stern/stern"]
-version = "latest"
-postinstall = """
-mkdir -p $MISE_TOOL_INSTALL_PATH/functions
-stern --completion=zsh > "$MISE_TOOL_INSTALL_PATH/functions/_stern"
 """
 
 [tools."github:itaysk/kubectl-neat"]
