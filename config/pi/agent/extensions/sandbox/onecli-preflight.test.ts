@@ -99,12 +99,18 @@ test("the egress check fails for a container that cannot answer", async (t) => {
 	assert.match(result.detail ?? "", /did not answer through the gateway/);
 });
 
+// Hermetic on purpose: the host path of the check trusts the gateway CA, which
+// lives in the state directory, so the test brings its own.
 test("the real seam's egress reports success when it has nothing to fail on", async (t) => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-hosts-ok-"));
+	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-state-ok-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const hosts = join(dir, "egress-hosts.txt");
 	writeFileSync(hosts, "# an empty list asks nothing\n");
-	const result = await realSeam(t, ["egress"], { ONECLI_STACK_EGRESS_HOSTS: hosts });
+	writeFileSync(join(dir, "gateway-ca.pem"), "ca\n");
+	const result = await realSeam(t, ["egress", "--container", ""], {
+		ONECLI_STACK_EGRESS_HOSTS: hosts,
+		ONECLI_STACK_STATE_DIR: dir,
+	});
 	assert.equal(result.ok, true);
 });
 

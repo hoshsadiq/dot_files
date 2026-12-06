@@ -124,6 +124,9 @@ volume_state() {
 # The stack's own .env, keeping every value it already has.
 ensure_env() {
 	ensure_dirs
+	# Named here, because a raw ln or compose error for a missing directory reads
+	# like a broken stack rather than a wrong path.
+	[ -d "$COMPOSE_DIR" ] || fail "missing $COMPOSE_DIR: there is no compose stack at that path" "check ONECLI_STACK_COMPOSE_DIR, or run this from the checkout that holds compose/onecli"
 	if [ ! -f "$SECRETS" ] && [ -f "$SECRETS_LINK" ] && [ ! -L "$SECRETS_LINK" ]; then
 		migrate_env
 	fi
@@ -145,7 +148,7 @@ ensure_env() {
 			"mv $SECRETS_LINK $SECRETS, then run this again"
 	fi
 	if [ ! -L "$SECRETS_LINK" ]; then
-		ln -sfn "$SECRETS" "$SECRETS_LINK"
+		ln -sfn "$SECRETS" "$SECRETS_LINK" || fail "could not link $SECRETS_LINK to $SECRETS" "check that $COMPOSE_DIR is writable"
 	fi
 }
 
@@ -274,6 +277,16 @@ release_lock() {
 # macOS has no flock(1), so the lock is an exclusive mkdir holding a pid. The
 # directory appears a moment before its pid file, so an empty one is treated as
 # held unless it is old: reclaiming it on sight let two sessions both win.
+# Moves an abandoned lock aside and returns 0 when this caller did it. Only one
+# process can win the rename, so two waiters cannot both delete it and both
+# create a fresh one.
+reclaim_lock() {
+	local aside="$LOCK.abandoned.$$.${RANDOM}"
+	mv "$LOCK" "$aside" 2>/dev/null || return 1
+	rm -rf "$aside"
+	return 0
+}
+
 with_lock() {
 	ensure_dirs
 	local waited=0 holder
@@ -281,12 +294,10 @@ with_lock() {
 		holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
 		if [ -z "$holder" ]; then
 			if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +$((LOCK_STALE_SECONDS / 60 + 1)) 2>/dev/null)" ]; then
-				rm -rf "$LOCK"
-				continue
+				reclaim_lock && continue
 			fi
 		elif ! kill -0 "$holder" 2>/dev/null; then
-			rm -rf "$LOCK"
-			continue
+			reclaim_lock && continue
 		fi
 		if [ "$waited" -ge "$LOCK_WAIT_SECONDS" ]; then
 			fail "another session has held $LOCK for ${waited}s" \
@@ -353,7 +364,8 @@ compose() { docker compose -p "$COMPOSE_PROJECT" --project-directory "$COMPOSE_D
 stack_up() {
 	ensure_env
 	progress "starting the OneCLI stack"
-	compose up -d --wait || fail "docker compose up failed in $COMPOSE_DIR" "mise run onecli:up, then docker compose logs in that directory"
+	compose up -d --wait --wait-timeout "$STACK_WAIT_SECONDS" ||
+		fail "docker compose up failed in $COMPOSE_DIR" "mise run onecli:up, then docker compose logs in that directory"
 	wait_for_gateway
 }
 
