@@ -15,18 +15,6 @@
 	untrackedCache = true
 	#hooksPath = ~/dot_files/config/git/hooks
 
-[url "https://github.com/"]
-	insteadOf = git@github.com:
-	insteadOf = ssh://git@github.com/
-[url "https://gitlab.com/"]
-	insteadOf = git@gitlab.com:
-	insteadOf = ssh://git@gitlab.com/
-# Credential helpers live in the per-forge gitconfigs (github.gitconfig / gitlab.gitconfig),
-# loaded via includeIf above so they only apply to repos with a matching remote.
-[credential "https://gist.github.com"]
-	helper =
-	helper = !gh auth git-credential
-
 [fetch]
 	prune = true
     pruneTags = true
@@ -43,7 +31,9 @@
 [include]
     path = ~/dot_files/config/git/delta.gitconfig
 
-# Per-forge identity: matched against configured remote URLs (git >= 2.36)
+[url "https://github.com/"]
+	insteadOf = git@github.com:
+	insteadOf = ssh://git@github.com/
 # NOTE: scp-style URLs need **/** (a lone trailing ** does not match org/repo)
 [includeIf "hasconfig:remote.*.url:git@github.com:**/**"]
     path = ~/dot_files/config/git/github.gitconfig
@@ -51,6 +41,17 @@
     path = ~/dot_files/config/git/github.gitconfig
 [includeIf "hasconfig:remote.*.url:ssh://git@github.com/**"]
     path = ~/dot_files/config/git/github.gitconfig
+[includeIf "hasconfig:remote.*.url:git@gist.github.com:**/**"]
+    path = ~/dot_files/config/git/github.gitconfig
+[includeIf "hasconfig:remote.*.url:https://gist.github.com/**"]
+    path = ~/dot_files/config/git/github.gitconfig
+[includeIf "hasconfig:remote.*.url:ssh://git@gist.github.com/**"]
+    path = ~/dot_files/config/git/github.gitconfig
+
+[url "https://gitlab.com/"]
+	insteadOf = git@gitlab.com:
+	insteadOf = ssh://git@gitlab.com/
+# NOTE: scp-style URLs need **/** (a lone trailing ** does not match org/repo)
 [includeIf "hasconfig:remote.*.url:git@gitlab.com:**/**"]
     path = ~/dot_files/config/git/gitlab.gitconfig
 [includeIf "hasconfig:remote.*.url:https://gitlab.com/**"]

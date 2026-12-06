@@ -1,2 +1,6 @@
 [delta]
     syntax-theme = Catppuccin Mocha
+    # Delta cannot detect the background when its output is redirected, which is
+    # how fzf previews and `git diff | delta` run it, and falls back to light
+    # diff colours. The mode is stated here so it follows the appearance anyway.
+    dark = true
