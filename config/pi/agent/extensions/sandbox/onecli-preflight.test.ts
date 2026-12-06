@@ -56,7 +56,7 @@ async function realSeam(
 	t: { after: (fn: () => void) => void },
 	args: string[],
 	override: Record<string, string>,
-): Promise<{ result: Awaited<ReturnType<typeof runStack>>; stdout: string }> {
+): Promise<PreflightResult> {
 	const saved = new Map<string, string | undefined>();
 	for (const [key, value] of Object.entries(override)) {
 		saved.set(key, process.env[key]);
@@ -70,14 +70,14 @@ async function realSeam(
 	});
 	const command = resolveStackCommand(import.meta.dirname);
 	assert.ok(command);
-	return { result: await runStack(command, args, () => {}), stdout: "" };
+	return runStack(command, args, () => {});
 }
 
 // The post-creation check is the one that has to say "this container cannot
 // reach the gateway, remove it". A silent non-zero exit leaves the session
 // refusing bash with no repair in the message.
 test("the real seam's probe keeps its detail and its fix when nothing answers", async (t) => {
-	const { result } = await realSeam(t, ["probe"], { ONECLI_STACK_HEALTH_URL: "http://127.0.0.1:1/healthz" });
+	const result = await realSeam(t, ["probe"], { ONECLI_STACK_HEALTH_URL: "http://127.0.0.1:1/healthz" });
 	assert.equal(result.ok, false);
 	assert.match(result.detail ?? "", /127\.0\.0\.1:1/);
 	assert.match(result.fix ?? "", /mise run onecli:up/);
@@ -90,7 +90,7 @@ test("the egress check fails for a container that cannot answer", async (t) => {
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const hosts = join(dir, "egress-hosts.txt");
 	writeFileSync(hosts, "registry.npmjs.org\n");
-	const { result } = await realSeam(t, ["egress", "--container", "pi-sbx-does-not-exist"], {
+	const result = await realSeam(t, ["egress", "--container", "pi-sbx-does-not-exist"], {
 		ONECLI_STACK_EGRESS_HOSTS: hosts,
 	});
 	assert.equal(result.ok, false);
@@ -104,6 +104,13 @@ test("the real seam's egress reports success when it has nothing to fail on", as
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	const hosts = join(dir, "egress-hosts.txt");
 	writeFileSync(hosts, "# an empty list asks nothing\n");
-	const { result } = await realSeam(t, ["egress"], { ONECLI_STACK_EGRESS_HOSTS: hosts });
+	const result = await realSeam(t, ["egress"], { ONECLI_STACK_EGRESS_HOSTS: hosts });
 	assert.equal(result.ok, true);
+});
+
+// A seam that says ok and then exits non-zero did not settle anything.
+test("the exit code wins when it contradicts the answer", async (t) => {
+	const seam = fakeSeam(t, 'echo \'{"ok":true,"version":"9.9.9"}\'\nexit 1');
+	const result = await runStack(seam, ["ensure"], () => {});
+	assert.equal(result.ok, false);
 });

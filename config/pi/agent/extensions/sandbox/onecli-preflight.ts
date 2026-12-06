@@ -110,6 +110,12 @@ export function runStack(
 		child.on("close", (code) => {
 			const parsed = parseResult(stdout);
 			if (parsed) {
+				// The exit code wins when it contradicts the answer: a seam that says
+				// ok and then fails did not settle the chain.
+				if (parsed.ok && code !== 0) {
+					settle({ ok: false, detail: parsed.detail ?? `${command.split("/").pop()} reported ok but exited ${code}` });
+					return;
+				}
 				settle(parsed);
 				return;
 			}

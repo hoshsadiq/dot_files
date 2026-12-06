@@ -222,9 +222,11 @@ set_secret() {
 # the file is lost and the vault volume still holds it. Values are never printed.
 adopt() {
 	ensure_dirs
-	local container="${1:-$(service_container api)}"
-	local work pairs key value carried="" first
-	[ -n "$container" ] || fail "no running api container to read the secrets from"
+	local container="$1" work pairs key value carried="" first
+	# Assigned outside `local`, which would swallow podman's exit status and make
+	# a podman that cannot answer read as "no api container".
+	[ -n "$container" ] || container="$(service_container api)" || container=""
+	[ -n "$container" ] || fail "no running api container to read the secrets from" "mise run onecli:up, then run this again"
 	[ -f "$SECRETS" ] && fail "$SECRETS already exists; move it aside first"
 	pairs="$(podman container inspect "$container" --format '{{range .Config.Env}}{{println .}}{{end}}')" ||
 		fail "could not read the environment of $container"
@@ -323,6 +325,7 @@ start_machine() {
 		waited=$((waited + 2))
 	done
 	if ! wait "$pid"; then
+		local last
 		last="$(grep -v '^[[:space:]]*$' "$log" 2>/dev/null | tail -1)"
 		rm -f "$log"
 		fail "the podman machine failed to start: ${last:-no output}" "podman machine start"
@@ -336,7 +339,10 @@ start_machine() {
 # version on success.
 # A body without a version is not a healthy gateway, however it got there.
 gateway_health() {
-	curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null | jq -er '.version | select(type == "string" and length > 0)' 2>/dev/null
+	# --noproxy, so a shell that exports HTTP_PROXY does not send this loopback
+	# call to the gateway, which refuses private destinations.
+	curl -fsS --noproxy '*' -m 5 "$HEALTH_URL" 2>/dev/null |
+		jq -er '.version | select(type == "string" and length > 0)' 2>/dev/null
 }
 
 # -p, so the project the seam inspects is the project compose acts on. The
@@ -416,6 +422,9 @@ egress_status() {
 		through="through $container"
 	else
 		through="from the host, through the gateway, with no sandbox container to probe from"
+		# The host path trusts the gateway CA, so its absence is the cause, not
+		# the network.
+		[ -f "$GATEWAY_CA" ] || fail "missing $GATEWAY_CA, which the host probe trusts" "onecli connect, run where the agent runs"
 	fi
 	while read -r host _; do
 		case "$host" in "" | \#*) continue ;; esac
@@ -458,7 +467,7 @@ ensure() {
 	# so two cold sessions cannot both start a VM or a stack.
 	version="$(gateway_health)" || version=""
 	if ! machine_running || [ -z "$version" ]; then
-		with_lock stack_locked
+		with_lock locked_bring_up
 		release_lock
 		version="$(gateway_health)" || version=""
 	fi
@@ -476,12 +485,7 @@ report_ok() {
 	jq -nc --arg version "$1" '{ok: true, version: $version}'
 }
 
-stack_locked() {
-	machine_running || start_machine
-	stack_up
-}
-
-apply_locked() {
+locked_bring_up() {
 	machine_running || start_machine
 	stack_up
 }
@@ -516,7 +520,7 @@ cmd_up() {
 		say "gateway already up on $HEALTH_URL"
 		return 0
 	fi
-	with_lock stack_locked
+	with_lock locked_bring_up
 	release_lock
 	say "gateway up on $HEALTH_URL, version $GATEWAY_VERSION"
 }
@@ -527,7 +531,7 @@ cmd_up() {
 cmd_apply() {
 	resolve_urls
 	ensure_env
-	with_lock apply_locked
+	with_lock locked_bring_up
 	release_lock
 	say "stack now reports $GATEWAY_VERSION at $HEALTH_URL"
 }
@@ -535,6 +539,16 @@ cmd_apply() {
 cmd_down() {
 	resolve_urls
 	ensure_env
+	local arg
+	for arg in "$@"; do
+		case "$arg" in
+		-v | --volumes | --volumes=*)
+			# The volume holds the vault, and nothing brings it back.
+			[ -n "${ONECLI_STACK_ALLOW_VOLUME_DELETE:-}" ] ||
+				fail "$arg would delete onecli_pgdata, which holds the vault" "ONECLI_STACK_ALLOW_VOLUME_DELETE=1 mise run onecli:down -- $arg, once a backup is somewhere else"
+			;;
+		esac
+	done
 	compose down "$@"
 }
 
@@ -572,8 +586,11 @@ report_services() {
 		state="$(podman ps --filter "label=com.docker.compose.project=$COMPOSE_PROJECT" \
 			--filter "label=com.docker.compose.service=$service" --format '{{.Status}}' 2>/dev/null | head -1)"
 		say "$(printf '%-11s' "$service") ${state:-absent}"
+		# Anything not up, or up and unhealthy, fails the check: a container that
+		# exited cleanly is still a service that is not running.
 		case "$state" in
-		*unhealthy* | "") FAILURES=$((FAILURES + 1)) ;;
+		Up*) case "$state" in *unhealthy*) FAILURES=$((FAILURES + 1)) ;; esac ;;
+		*) FAILURES=$((FAILURES + 1)) ;;
 		esac
 	done
 }
@@ -699,7 +716,7 @@ cmd_upgrade() {
 	# it, and the version is read again outside, where the subshell cannot set it.
 	if ! (
 		trap release_lock EXIT
-		with_lock apply_locked
+		with_lock locked_bring_up
 	); then
 		set_secret ONECLI_VERSION "$from"
 		fail "the stack did not come up on $want, so the pin is back at $from; the backup above still holds the old vault"
@@ -794,7 +811,8 @@ cmd_probe() {
 }
 
 usage() {
-	cat >&2 <<'EOF'
+	# stdout, so `--help | less` shows it.
+	cat <<'EOF'
 onecli-stack: the OneCLI stack, as this machine runs it
 
   ensure [--from-container NAME]   the whole credential chain, probe first, fail closed
