@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Copy the decryption key and dump the vault volume, printing neither"
+
+set -Eeuo pipefail
+
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" backup "$@"

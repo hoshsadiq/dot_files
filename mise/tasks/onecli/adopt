@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Rebuild the secrets file from a running stack, for when it is lost"
+
+set -Eeuo pipefail
+
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/bin/onecli-stack" adopt "$@"
