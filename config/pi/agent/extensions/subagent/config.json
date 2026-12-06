@@ -1,0 +1,6 @@
+{
+  "worktreeSetupHook": "~/.pi/agent/extensions/subagent/worktree-open.sh",
+  "worktreeSetupHookTimeoutMs": 20000,
+  "fleetView": false,
+  "asyncWidget": false
+}
