@@ -4,6 +4,8 @@ import {
 	createSandboxBashOperations,
 	ensureSandbox,
 	loadSandboxSettings,
+	onecliObstacle,
+	resolveOnecli,
 	SandboxUnavailableError,
 	type SandboxSettings,
 	sandboxNames,
@@ -27,9 +29,9 @@ export default function (pi: ExtensionAPI) {
 	if (settings && !settings.enabled) return;
 
 	let operations: BashOperations | undefined;
-	// One provisioning run per session. A bash call only waits on it, never
-	// restarts a container someone stopped.
-	let preparation: Promise<string[]> | undefined;
+	// One provisioning run per session, covering the credential path too. A bash
+	// call only waits on it, never restarts a container someone stopped.
+	let preparation: Promise<void> | undefined;
 
 	async function ready(): Promise<void> {
 		if (configError) throw new SandboxUnavailableError(configError);
@@ -56,12 +58,33 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const resolved = loadSandboxSettings(workspace, { projectTrusted: ctx.isProjectTrusted() });
 			const names = sandboxNames(workspace, resolved);
+			const onecli = resolveOnecli(resolved);
 			operations = createSandboxBashOperations(names);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("muted", `Sandbox: starting ${names.container}`));
-			preparation = ensureSandbox(names, resolved);
-			const warnings = await preparation;
-			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
-			for (const warning of warnings) ctx.ui.notify(`Sandbox mount ${warning}`, "warning");
+			// The credential path is part of preparation, so a command that starts
+			// before it is settled waits rather than running unauthenticated.
+			preparation = (async () => {
+				const warnings = await ensureSandbox(names, resolved, onecli);
+				ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
+				for (const warning of warnings) ctx.ui.notify(`Sandbox mount ${warning}`, "warning");
+				// Reusing a container keeps its old mounts and its old image, so the
+				// credential path is offered only when the container can use it. Half
+				// a gateway fails in ways that look like anything but a gateway.
+				const obstacle = await onecliObstacle(names, onecli);
+				if (onecli.warning) {
+					ctx.ui.notify(`Sandbox gateway: ${onecli.warning}`, "warning");
+					return;
+				}
+				if (obstacle) {
+					ctx.ui.notify(
+						`Sandbox gateway: ${names.container} ${obstacle}, so this session has no credential path. ` +
+							`Run \`podman rm -f ${names.container}\`, then restart pi.`,
+						"warning",
+					);
+					return;
+				}
+			})();
+			await preparation;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("error", "Sandbox: unavailable"));

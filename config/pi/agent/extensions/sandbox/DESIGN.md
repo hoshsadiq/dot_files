@@ -15,9 +15,9 @@ leave the built-in bash in place.
 
 ## Scope
 
-This covers the bash boundary: container, mounts, volumes, toolchain install, and
-the fail-closed rule. The host command allowlist, the file tool path policy, and
-iron-proxy are separate tickets and are not built here.
+This covers the bash boundary: container, mounts, volumes, toolchain install, the
+credential gateway, and the fail-closed rule. The host command allowlist and the
+file tool path policy are separate tickets and are not built here.
 
 ## One container per repo
 
@@ -67,7 +67,9 @@ Refusals are hard-coded and beat any config entry:
 - credentials: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gh`,
   `~/.config/gcloud`, `~/.config/containers`, `~/.config/sops`, `~/.docker`,
   `~/.netrc`, `~/.npmrc`, `~/.pi/agent`, `~/.cargo/credentials.toml`,
-  `~/.terraform.d`
+  `~/.terraform.d`, `~/.config/onecli/agent.env` (the gateway certificates
+  beside it are meant to be mounted), `~/.onecli` (the managing key), and the
+  stores of the CLIs the gateway serves: `~/.config/{argocd,gcx,.jira,glab-cli,rclone}`
 - host caches: `~/.cache`, `~/.local/share/mise`, `~/.local/state`,
   `~/Library/Caches`
 - host binaries: `/bin`, `/sbin`, `/usr`, `/lib`, `/lib64`, `/opt/homebrew`,
@@ -157,7 +159,133 @@ and the foreground child still ran on the host. Do not retry it on a guess.
 The profiles live on `ba41ee2`, reachable from `gitbutler/workspace` but not from
 the master base of this branch. That is why the wiring is not in this change.
 
+## Credentials
+
+A sandbox holds no service key. Every https request it makes goes to a gateway on
+the host, and that gateway adds the key for the host on the way out. What the
+sandbox holds instead is its own agent credential: one vault, one gateway, and
+revocable from the dashboard.
+
+### One gateway, in front of everything
+
+`compose/onecli` runs the gateway, its API, its dashboard and a database, pinned
+by `ONECLI_VERSION`. `mise run onecli:up` starts them and waits for health.
+Nothing stops them but the operator or a reboot, and no session owns them, so a
+second repo and a second container join without registering anywhere.
+
+The gateway publishes port 10255. A container reaches it at
+`host.containers.internal:10255`; the dashboard and API sit on 10254 and 10256,
+which the host reads as loopback and a container reads by the same name.
+
+An agent is one row in the gateway's database, minted from the managing key that
+`onecli login` saves. The connect script turns that agent's credential into
+`~/.config/onecli/agent.env` plus two certificates, and the extension reads that
+file at container creation.
+
+### What the sandbox gets
+
+The gateway is container environment, set once at `podman create`, derived from
+that file:
+
+| Variable | Value |
+| --- | --- |
+| `HTTPS_PROXY`, `HTTP_PROXY`, and their lowercase twins | the gateway URL carrying this agent's credential |
+| `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PGSSLROOTCERT` | the gateway CA bundle, mounted read-only |
+| `NODE_EXTRA_CA_CERTS` | the gateway's own CA, because node ignores `SSL_CERT_FILE` |
+| `ONECLI_API_HOST` | the API by the name a container resolves |
+| `GH_TOKEN`, `GITLAB_TOKEN`, `JIRA_API_TOKEN`, `ARGOCD_AUTH_TOKEN` | `injected-by-proxy` |
+
+`gh` and its neighbours refuse to run without a token in their environment, and
+the gateway replaces whatever they send, so those values are flags. git needs
+nothing at all: the header is added before the first request, so git is never
+challenged and no credential helper runs.
+
+The certificates are resolved on the host and mounted at their shape under
+`/home/dev`.
+
+Three consequences follow from intercepting everything:
+
+- The gateway sees plaintext headers for every host the sandbox talks to, not
+  only GitHub.
+- With the gateway down, no sandbox has https at all.
+- A client that honours none of those variables fails closed rather than
+  connecting directly, which is the right direction but looks like an outage.
+
+The environment is set at creation, so a minted agent or a rotated certificate
+needs the container recreated. Nothing is emitted unless both certificates mount,
+and a container that predates the mounts is left without the gateway and told why.
+
+### Injection is per item, not per scheme in this repo
+
+The policy that used to live here, one rule per host and scheme, is gone. What
+authenticates a request is a vault item. A connected app covers GitHub, GitLab,
+Jira, AWS, AWS Role and Docker Hub, and the gateway already knows the scheme. An
+API key item covers anything else: one host, and the operator picks Bearer, a
+custom header, a URL parameter or a URL path.
+
+Two limits shaped that:
+
+- A generic API-key item cannot send HTTP Basic, so `git push` over HTTPS needs
+  the GitHub connected app rather than a pasted token.
+- A registry returns a scoped bearer after the token exchange, and the gateway
+  cannot rewrite a response body, so that bearer does reach the sandbox. It is
+  short-lived and scoped to one repository.
+
+A host with no item is forwarded anonymously. Rules narrow what items allow: they
+match host, path and method, and can block, ask for a person's approval, or
+rate-limit each agent. Method and path rules come through `/v2/org/rules`, because
+the dashboard dialog cannot draw them.
+
+### What a sandbox can do to the operator's GitHub account
+
+This is the part to read before trusting the setup. A sandbox can do anything the
+operator's token can do on `github.com` and `api.github.com`: read and write
+repositories, change settings, add deploy keys. It cannot do it without the proxy,
+and the proxy does it for any command in any sandbox on this machine, which is the
+point of the design and also the extent of it.
+
+Two things bound that, and neither is a scope.
+
+- No key leaves the gateway. The sandbox holds its own agent credential, which
+  works only against this gateway and only for the items in its vault.
+- `mise run onecli:down` ends every sandbox's access at once, and the dashboard
+  revokes one agent without touching the others.
+
+A vault holding only the items agents need is the scope, and it is the operator's
+to set. Until then the statement above is the accurate one.
+
+### The real keys
+
+They live in the gateway's Postgres, encrypted with `SECRET_ENCRYPTION_KEY` from
+`compose/onecli/.env`. Only the gateway decrypts them, at request time. Rotating
+one is an edit on the item's page: agents use the new value on their next request.
+
+### Long lived, but not managed
+
+The stack restarts with the machine's container runtime only if you tell it to.
+It does not survive a reboot on its own. Bring it back with `mise run onecli:up`
+and check it with `mise run onecli:status`.
+
+### With the gateway down
+
+No sandbox has https at all, not only remote git and gh. The gateway sits in front
+of every client, so a closed port is a closed network. There is no fallback, and
+nothing on the host is consulted at any point.
+
+### What this does not cover
+
+SSH remotes. A remote of the form `git@github.com:owner/repo` uses ssh, which the
+gateway refuses as a non-HTTP protocol, and the container holds no key. HTTPS
+remotes only.
+
+`kubectl` against a cluster that authenticates with client certificates. A
+kubeconfig carries key material, so it stays an opt-in read-only mount rather
+than something the gateway can supply.
+
 ## Tasks
+
+The `onecli:*` tasks are scripts under `mise/tasks/onecli/`, which mise registers
+by directory. The sandbox tasks stay inline in `mise.toml`.
 
 Build the image once before the first session, otherwise bash refuses because
 `--pull never` finds nothing.
@@ -165,3 +293,7 @@ Build the image once before the first session, otherwise bash refuses because
 - `mise run sandbox:build` builds the image named in `config.json`
 - `mise run sandbox:stats` shows memory, cpu and pids per sandbox container
 - `mise run sandbox:prune` removes exited containers and dangling sandbox volumes
+- `mise run onecli:env` writes the stack's `.env` with fresh secrets, once
+- `mise run onecli:up` starts the stack and waits for health
+- `mise run onecli:down` stops it, which leaves every sandbox without https
+- `mise run onecli:status` reports each service and whether its port answers

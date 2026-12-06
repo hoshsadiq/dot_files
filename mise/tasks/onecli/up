@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Start the self-hosted OneCLI stack"
+
+set -Eeuo pipefail
+
+#MISE depends=["onecli:env"]
+DIR="${MISE_PROJECT_ROOT:-$PWD}/compose/onecli"
+
+main() {
+	(cd "$DIR" && docker compose up -d --wait)
+	printf 'dashboard: http://localhost:10254 (the only address its auth trusts)\n'
+	printf 'gateway for agents: host.containers.internal:10255\n'
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi
