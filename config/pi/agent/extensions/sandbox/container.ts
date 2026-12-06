@@ -30,6 +30,8 @@ export interface Provisioning {
 	 * and before any toolchain install, and a rejection refuses bash.
 	 */
 	register(names: SandboxNames): Promise<void>;
+	/** Progress for the operator's status line, one line per real step. */
+	narrate?(line: string): void;
 }
 
 export interface SandboxNames {
@@ -712,13 +714,20 @@ export async function workspaceTools(names: SandboxNames): Promise<{ wanted: str
  * unresolvable pin, a private registry or an undeclared backend provider, used
  * to reject provisioning and leave the session with no way to run anything.
  */
-async function runMiseInstall(names: SandboxNames, extra: string[]): Promise<string[]> {
+async function runMiseInstall(
+	names: SandboxNames,
+	extra: string[],
+	narrate: (line: string) => void = () => {},
+): Promise<string[]> {
 	const { wanted, warning } = await workspaceTools(names);
 	if (warning) return [warning];
 	// A repo may name tools its mise.toml does not, so a sandbox gets what its
 	// work needs without editing the host's shared tool pins.
 	const all = [...new Set([...wanted, ...extra])];
 	if (all.length === 0) return [];
+	// A repo with 25 pins takes minutes on one cpu, and an unlabelled wait reads
+	// as a hang rather than as progress.
+	narrate(`installing ${all.length} tools, first run for this repo can take minutes`);
 	// Through the same environment as a bash call: a repo may pull from a registry
 	// the gateway is the only way out to, and provisioning must not be the one
 	// command that bypasses it.
@@ -774,7 +783,7 @@ export async function ensureSandbox(
 			);
 		}
 		await provisioning.register(names);
-		const installWarnings = await runMiseInstall(names, settings.tools);
+		const installWarnings = await runMiseInstall(names, settings.tools, (line) => provisioning.narrate?.(line));
 		return [...warnings, ...installWarnings];
 	});
 }

@@ -43,7 +43,9 @@ async function gatewayChain(status: Status): Promise<void> {
  */
 function registration(vault: string, status: Status): Provisioning {
 	return {
+		narrate: (line) => status(line),
 		register: async (names) => {
+			status(`registering ${names.container} on vault ${vault}`);
 			const result = await runStack(seam(), agentEnsureArgs(names.container, vault), status);
 			if (!result.ok) {
 				throw refuse(result.detail ?? `the agent for ${names.container} was not registered`, result.fix);
@@ -130,6 +132,7 @@ export default function (pi: ExtensionAPI) {
 			preparation = (async () => {
 				await gatewayChain(status);
 				const warnings = await ensureSandbox(names, resolved, registration(vault, status));
+				status(`checking ${names.container} can reach the gateway`);
 				await reachableFrom(names.container, status);
 				ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
 				for (const warning of warnings) notify(`Sandbox: ${warning}`, "warning");
