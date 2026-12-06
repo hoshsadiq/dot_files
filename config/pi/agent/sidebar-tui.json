@@ -1,0 +1,8 @@
+{
+  "enabled": true,
+  "width": 45,
+  "todosMax": 7,
+  "scrollSpeed": 3,
+  "hiddenPanels": [],
+  "replaceDroidStatusRows": true
+}
