@@ -43,6 +43,14 @@ metadata:
 - Implement robust script directory detection: `SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"`
 - Use NUL-safe patterns: `find -print0 | while IFS= read -r -d '' file; do ...; done`
 
+## Script Structure
+
+- Put every piece of logic in a function. The only top-level statements are the `set` options, constants and `SCRIPT_DIR` setup, and the dispatch line at the end.
+- End the file with `main "$@"`. Nothing runs before it.
+- Keep `main` to argument parsing and calls. It reads the flags, validates them, then calls one function per step. A loop, a conditional chain or an inline pipeline in `main` belongs in its own function.
+- Guard the dispatch when the script may be sourced: `if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then main "$@"; fi`.
+- Order the file top down: header, constants, helpers, tasks, `main`, dispatch.
+
 ## Compatibility & Portability
 
 - Use `#!/usr/bin/env bash` shebang for portability across systems
@@ -60,9 +68,7 @@ metadata:
 
 - Use long-form options in scripts for clarity: `--verbose` instead of `-v`
 - Employ consistent naming: snake_case for functions/variables, UPPER_CASE for constants
-- Add section headers with comment blocks to organize related functions
 - Keep functions under 50 lines; refactor larger functions into smaller components
-- Group related functions together with descriptive section headers
 - Use descriptive function names that explain purpose: `validate_input_file` not `check_file`
 - Add inline comments for non-obvious logic, avoid stating the obvious
 - Maintain consistent indentation (2 or 4 spaces, never tabs mixed with spaces)
@@ -110,7 +116,7 @@ metadata:
 - List required vs optional arguments clearly in usage message
 - Document exit codes: 0 for success, 1 for general errors, specific codes for specific failures
 - Include prerequisites section listing required commands and versions
-- Add header comment block with script purpose, author, and modification date
+- Add a header comment block stating the script's purpose. Git owns the author and dates.
 - Document environment variables the script uses or requires
 - Provide troubleshooting section in help for common issues
 - Generate documentation with `shdoc` from special comment formats

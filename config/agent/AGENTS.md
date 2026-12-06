@@ -29,6 +29,18 @@ Four steps, one skill each. Load the skill before the step, or invoke it directl
 
 A fifth skill, `/recon`, is the read-only finding pass. The `observer` subagent runs it and appends findings to `.omo/findings/queue.md`. A sixth, `/diagnose`, takes one known symptom and answers whether it is still live and what fixed it, without changing anything; it hands off to `/change` when the symptom is live and a fix is wanted.
 
+## Scratch space
+
+Agents write scratch files under `$TMPDIR/pi-scratch/<task-slug>/`. They delete that directory before reporting done. Nothing goes directly in `/tmp`, because no scheduled cleanup reaches it while the work is fresh.
+
+When several agents contribute, each uses its own slug so one cannot delete another's work. `mise run tmp-reap` removes scratch trees older than a working day.
+
+## Editing files
+
+Use the `edit` and `write` tools for file changes. Shell rewrites (`sed -i`, `python3 -c`, `cat > file`) lose the read-before-write check, mangle encoding, and bypass the markdown and lint guards.
+
+Shell rewrites are right for bulk mechanical changes across many files, and for generated output. Everything else goes through `edit`.
+
 ## Multi-agent rules
 
 - Never commit directly to the default branch.
@@ -42,13 +54,14 @@ A fifth skill, `/recon`, is the read-only finding pass. The `observer` subagent 
 ## Completing a task
 
 1. Keep the change inside its ticket.
-2. Run the project's checks.
-3. Assemble the evidence into before and after pairs.
-4. Commit, signed, rebase onto the latest default branch, and rerun the checks.
-5. Push the branch.
-6. Open the pull request with the evidence in the body, and run the title and body through `deslop`.
-7. Run the review loop until clean.
-8. Present the pull request URL.
+2. Delete scratch files the task created under `$TMPDIR/pi-scratch/`.
+3. Run the project's checks.
+4. Assemble the evidence into before and after pairs.
+5. Commit, signed, rebase onto the latest default branch, and rerun the checks.
+6. Push the branch.
+7. Open the pull request with the evidence in the body, and run the title and body through `deslop`.
+8. Run the review loop until clean.
+9. Present the pull request URL.
 
 Never merge. The merge is the human's call, and the worktree stays until it lands.
 
@@ -84,11 +97,26 @@ Applies to any prose you produce or edit: docs, READMEs, blog posts, emails, com
 - Write in British English: -ise and -our forms (utilise, colour, fibre, analyse). No US spellings.
 - If a line reads like a press release when read aloud, rewrite it.
 - Don't lead with preamble, don't over-hedge, and don't use em dashes as a crutch.
+- Editing an existing doc means rewriting it as if it were the first version. Convert "what changed" into "what is true now". Leave no old/new trace unless the file is a changelog. A pass that finds nothing to improve changes nothing.
+- A doc line must survive sitting unread for three months. State what is configured, not what you measured. Numbers that drift with load, traffic or time belong in the commit, not the doc: timings, memory peaks, percentages, incident timestamps, one-off run results. State the constant and how it was chosen, not the sample that chose it.
 
 **Writing budget.** Hard limits, not targets. `prose-lint` checks markdown for them; run it on anything you changed before finishing.
 
 - Sentences: 6-10 words in chat and commit messages, 12-18 in docs. Nothing over 30 words unless it carries one thought that cannot be split.
 - Paragraphs: 1-4 sentences. A list item stays under 3.
 - Punctuation: no em dashes, no semicolons. Use a period, comma or colon.
-- Comments: explain the why, never restate the code or narrate the change. One line beats three; delete anything a reader can infer from the code.
 - Say it once. No summary that restates the piece, no "in this document we will".
+
+**Volume first.** Those limits cap each sentence, not the piece, so short sentences still add up to bloat. Set length by what the reader must do next, not by how much you can show. Cut these on sight: restating the task, why the topic matters, cases the reader will not meet, a second example for a point already made, and any summary of what was just said. If a reply or a section runs longer than the thing it describes, it is too long.
+
+## Code Comments
+
+This section covers source files and config in every language. It is not prose, and no linter reads it.
+
+- A comment states what the code cannot: a reason, a constraint, a workaround, a surprising interaction.
+- Delete anything the code already says. A comment naming the function, describing the loop, or repeating the condition is noise.
+- Never narrate the change. "Now uses the new parser" describes a diff the reader will never see.
+- Default to no comment. One line when one is warranted. Past two lines it belongs in a doc, not beside the code.
+- Check the comments in the diff before finishing, then delete the ones that only echo the code.
+
+`prose-lint` and `deslop` are markdown tools. They skip source files on purpose, so do not widen them to code. Comments are judged by reading them, which is this section's job and the reviewer's.

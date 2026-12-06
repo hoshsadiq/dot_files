@@ -14,6 +14,8 @@ Only start when `verify` produced evidence. A change with no evidence is not rea
 
 - Sign every commit: `git commit -S`.
 - Short imperative messages, matching the project's existing style, one logical change per commit.
+- Commit economy: one bullet per durable change, with supporting edits folded in. Nothing the diff already proves gets a bullet, and `git log` alone must let a fresh session continue.
+- Amending the tip resets only the committer date, so use `git commit --amend -S --date=now` to move the author date. Older commits keep their dates and are rebuilt, never amended.
 - Rebase onto the latest default branch, then rerun the project's checks on the rebased branch.
 
 ## Push
@@ -24,12 +26,15 @@ Only start when `verify` produced evidence. A change with no evidence is not rea
 
 ## Pull request
 
-- what changed and why
-- the before and after evidence, linked
-- how it was verified, with the exact commands
-- any follow-up deliberately left out
+The body is a summary, not an essay. Include only what a reviewer cannot get from the diff:
 
-Run the title and body through `deslop` before posting.
+- one line on what changed and why
+- a link to the evidence, not a restatement of it
+- the commands that produced it
+
+No section per file, no walkthrough of the diff, no rationale past the first line. A body longer than the diff it describes is a defect.
+
+Run the title and body through `deslop` and `prose-lint` before posting.
 
 ## Review loop
 

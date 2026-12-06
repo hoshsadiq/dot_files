@@ -112,6 +112,18 @@ fi
 
 If only gauntlet-critic is available, warn the user that this is a degenerate run and ask whether to proceed. Otherwise proceed without prompting.
 
+### Attack axes
+
+Point every critic at these five named failures, not at a generic "find problems":
+
+- **Load-bearing fact that may be false.** One assumption the whole thing stands on.
+- **Confabulation.** A post-hoc story treated as ground truth.
+- **Analogy mistaken for isomorphism.** Structure assumed to transfer between domains.
+- **Future-tense suture.** The argument leans on a result that does not exist yet.
+- **Cites a principle but implements its opposite.** The sharpest of the five.
+
+For an empirical proposal add two more. **Leakage** means external ground truth never enters validation independently. **Statistical power** covers a near-zero-power condition that rubber-stamps, or uncorrected tests that auto-fail a true hypothesis.
+
 ### Step 2: Write the brief
 
 Pick the mode. Copy `modes/<mode>.brief-template.md` and fill in the placeholders (title, required reading, prior-round summary, and for editorial/science the product/paper context). Save the filled brief to `<work-folder>/brief-v<N>.md` where N is the round number.
@@ -199,6 +211,13 @@ The critique stage is not the weak point of this gauntlet; synthesis is. The cla
 5. **Proof-of-life before "decided."** No `decision.md` is accepted until one real end-to-end slice runs on real infrastructure. A decision on paper is a hypothesis.
 
 ### Step 6: Synthesize to `<decisions-folder>/synthesis-v<N>.md`
+
+Collapse to one root before the convergence discussion. The synthesis opens with two fields:
+
+- `root:` the objection whose failure makes the others moot.
+- `first_nail:` the cheapest test that would falsify it, with its cost.
+
+A list of concerns is not a synthesis. Two critics whose findings share one failure mode count as one vote, not two.
 
 The synthesis identifies:
 

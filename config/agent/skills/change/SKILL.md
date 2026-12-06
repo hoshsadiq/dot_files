@@ -19,6 +19,10 @@ pasted with no "make it stop happening" — ask one question naming the routes (
 `/diagnose` to find out whether the symptom is still live, `/recon` for a sweep) and stop. Do not
 choose for them.
 
+## Before planning
+
+Restate the ticket in your own words and check that restatement against the repo, the open PR list, and `AGENTS.md`. If that context resolves the read, proceed without asking. If one real fork survives, surface that one with the choice named, not a vague "does this look right?". Log `understood as: ...` before multi-file or irreversible work, so a reviewer can check the work matched the read. Never ask what the repo already answers.
+
 ## Steps
 
 1. **Scope check.** `gh pr list`, then `gh pr diff <n> --name-only` for open PRs, and look for uncommitted work in shared checkouts. On overlap with your task, stop and ask.

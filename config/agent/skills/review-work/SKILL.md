@@ -38,11 +38,15 @@ Collect these before launching anything. Most of it is already in the conversati
 
 Never check out a PR branch in the main worktree. Create a git worktree first (`git worktree add`) so review never contaminates the user's working directory with another branch's state.
 
-## Phase 1: Launch all five as one workflow
+## Phase 1: Launch all five in parallel
 
-Write one workflow script, then launch it with a single `subagent` call. Each top-level `subagent` call with async true spawns its own `pi` runner process, and every process carries the full extension stack, the skills catalog and its own embedding runtime. One workflow is one runner process hosting all five lanes inside it. Five direct calls are five processes.
+The parent session makes five `subagent` calls in one message, one per lane, with `agent: "reviewer"` and async on. That is five children launched at once, and each launch acknowledgement carries its own run id, so any single lane can be stopped or steered later.
 
-Workflow children keep fresh context (the default) rather than forked context, so each reviewer reads the repo and diff directly instead of trusting the conversation.
+No workflow script and no runner process in between. The lanes are the children.
+
+Record each run id from its launch acknowledgement, then work from those ids. A wrong prompt means stopping that one run with `subagent({ action: "stop", id: "<run id>" })` and relaunching only that lane. Five fresh launchers for a corrected prompt is how a five-lane round turns into ten.
+
+Reviewers keep fresh context (the default) rather than forked context, so each one reads the repo and diff directly instead of trusting the conversation.
 
 Fill the angle-specific blocks in each prompt. Reviewers do their own reading, so give them the goal, the constraints, the base commit, and pointers, not pasted file dumps.
 
@@ -52,47 +56,21 @@ Reviewers inherit the project's skills, so point a lane at the one that fits it:
 `guideline-code-review` for lane 3, `guideline-security` for lane 4, and the stack's own skill
 when the repo has one. Name the skill in the lane prompt and let the reviewer read it.
 
-Write the script to `.omo/reviews/<branch>-round<N>.js` with the five lane prompts from the
-sections below inlined, then launch it from that path. Never use the inline js-block form.
-
-```js
-// .omo/reviews/<branch>-round<N>.js
-const header = `GOAL: ${args.goal}\nBASE: ${args.base}\nCHANGED FILES: ${args.changedFiles}\nRUN COMMAND: ${args.runCommand}`;
-
-const lanes = [
-  { key: "lane1", agent: "reviewer", task: `${header}\n\n<lane 1 prompt>` },
-  { key: "lane2", agent: "reviewer", task: `${header}\n\n<lane 2 prompt>` },
-  { key: "lane3", agent: "reviewer", task: `${header}\n\n<lane 3 prompt>` },
-  { key: "lane4", agent: "reviewer", task: `${header}\n\n<lane 4 prompt>` },
-  { key: "lane5", agent: "reviewer", task: `${header}\n\n<lane 5 prompt>` },
-];
-
-const wanted = args.lanes
-  ? lanes.filter((lane) => args.lanes.includes(Number(lane.key.slice(4))))
-  : lanes;
-const results = await runs.all(wanted);
-
-return results.map((result, index) => ({
-  lane: Number(wanted[index].key.slice(4)),
-  ok: result.ok !== false,
-  runId: result.runId,
-  output: result.output,
-}));
-```
-
-Launch it once, passing the gathered context as args:
+Each call carries the shared header plus its own lane prompt:
 
 ```text
-subagent({ workflow: "./.omo/reviews/<branch>-round<N>.js",
-  args: { goal, base, changedFiles, runCommand, claims } })
+subagent({ agent: "reviewer", async: true, cwd: <worktree>,
+  task: `<header>\n\n<lane 1 prompt>` })
 ```
 
-Two ways to lose a lane:
+Repeat that four more times in the same message, swapping in the lane 2 to 5 prompts from the
+sections below. The header is the goal, the base commit, the changed files, the run command and
+the claims, so every lane starts from the same facts. Leave `model` unset on lanes 1, 2, 3 and 5
+so they use the reviewer profile default. Set `model: "openrouter/moonshotai/kimi-k3.1-pro"` on
+lane 4, the security review.
 
-- **Launch shape.** One workflow script launched from its path, as above. Never use the inline
-  js-block form. Here the block and the call land in separate messages, so the call fails with
-  "requires exactly one js workflow fenced block in the same reply as the tool call" and no
-  child starts.
+One way to lose a lane:
+
 - **Unbounded commands.** A lane that runs `logs -f`, a port-forward, a watch, or a cluster
   read with no timeout can sit until its timeout kills it. It then returns `failed`, which
   makes the review INCONCLUSIVE. Retry just that lane with a tighter scope and a bound on long
@@ -315,9 +293,9 @@ OUTPUT
 
 ## Phase 2: Collect
 
-The workflow runs in the background and wakes this session when it finishes. Its return value
-carries every lane's verdict, so record each one as it arrives in the tool result and never lose
-a PASS or FAIL because another lane is still running.
+The five lanes run in the background and each one wakes this session when it finishes. Record
+its verdict as it lands, against the run id from its launch, and never lose a PASS or FAIL
+because another lane is still running.
 
 | # | Lane | Verdict | Notes |
 |---|------|---------|-------|
@@ -338,6 +316,8 @@ All five PASS                                      -> REVIEW PASSED
 Any lane FAIL                                      -> REVIEW FAILED
 No FAIL but at least one INCONCLUSIVE               -> REVIEW INCONCLUSIVE, not approved
 ```
+
+A lane reports clean only after reading the whole thing. A pattern-grep catches known patterns and misses stale references, dead links, fact drift, and silent edit damage. Never report clean from a grep alone. When a lane cold-reads an artifact for comprehension, hand it the contents, never this session's intent or reasoning.
 
 ```markdown
 # Review Work: Final Report
@@ -373,8 +353,10 @@ still stand" is answered from the artifact rather than from memory.
 
 The parent applies the P0 and P1 fixes, not a review lane. Launch one `fixer` at a time against the active worktree, keep one writer per checkout, and ask it to report changed files, the commands it ran with exit codes, and anything left undone. Re-run `verify` for the affected area.
 
-Then re-review in scope. Write the next round's script with only the affected lanes, or launch
-the same script with `args.lanes: [2, 4]`. Re-run the lane that raised each fixed finding, plus
+Then re-review in scope. Launch only the lanes the fix touches, as their own calls. Read the
+previous round's report instead of re-running a lane that already passed.
+
+Re-run the lane that raised each fixed finding, plus
 any lane whose files the fix touched. Ask those lanes three things only: whether the named
 finding is resolved, whether the fix introduced a new defect in its blast radius, and whether
 the earlier P1 and P2 notes still stand. Read the previous round's report file for those notes.

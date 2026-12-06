@@ -5,9 +5,9 @@ metadata:
   auto-load:
     globs:
       - "**/mise.toml"
-      - "**/.mise.toml"
       - "**/mise.*.toml"
-      - "**/.mise.*.toml"
+    commands:
+      - mise
 ---
 
 # Mise-Task-Managing Skill
@@ -26,15 +26,15 @@ This skill should be triggered when:
 - Implementing CI/CD pipelines using mise tasks
 - Debugging mise configuration or environment issues
 - Migrating from other version managers (asdf, rbenv, nvm, pyenv, etc.)
-- Installing tools via various backends (core, aqua, ubi, cargo, pipx, gem)
+- Installing tools via the core, github, aqua, cargo, pipx and gem backends
 
 ## Key Concepts
 
 **Tasks**: Reusable commands defined in mise.toml that can have dependencies, file-based triggers, and parallel execution for automating workflows.
 
-**Backends**: Different methods mise uses to install tools - built-in backends like aqua (HTTP downloads), ubi (GitHub releases), cargo (Rust tools), pipx (Python), gem (Ruby), and external asdf plugins.
+**Backends**: Different methods mise uses to install tools. This skill uses `core` first, `github` second, and `aqua`, `cargo`, `pipx` or `gem` only when neither fits. It never uses `ubi`.
 
-**Environments**: Environment-specific configurations using .mise.<env>.toml files for different deployment contexts (staging, production, etc.).
+**Environments**: Environment-specific configurations using mise.<env>.toml files for different deployment contexts (staging, production, etc.).
 
 **Fuzzy Matching**: Mise accepts partial versions everywhere (e.g., "20" for Node.js 20.x versions) for user convenience.
 
@@ -70,7 +70,7 @@ Be smart about task execution to minimize redundant work and speed up workflows.
 
 3. Utilize Default Task Registry when Possible
 
-Mise will automatically register tasks for any scripts found in path like this `.mise/
+Mise will automatically register tasks for any scripts found in path like this `mise/
 tasks/:task_name`
 
 - To add a description, simply add a comment at the top of the script file like `#MISE description="Build the CLI"`
@@ -78,6 +78,23 @@ tasks/:task_name`
 4. Use mise to manage all tools!
 
 Including but not limited to: `node`, `pnpm`, `bun`, `cargo`, `python`, `uv`
+
+5. Never use the ubi backend
+
+Do not write `ubi:`. ubi guesses which release asset to download, so it breaks on repos with unusual asset names and records nothing about what it picked. When a tool needs a backend, use `github:`.
+
+6. Prefer the github backend
+
+When a tool has no `core` backend, install it as `github:owner/repo`. Reach for `aqua:`, `cargo:`, `pipx:` or `gem:` only when `github:` cannot express the install.
+
+```bash
+mise use github:cli/cli
+mise use github:jqlang/jq
+```
+
+7. Never use the dot forms
+
+Write `mise.toml`, `mise.<env>.toml` and `mise/tasks/`. Never write `.mise.toml`, `.mise.<env>.toml` or `.mise/tasks/`. mise reads both spellings, so the dot buys nothing and hides the file from `ls`, from globs and from a fresh reader of the repo.
 
 ### Basic Tool Management
 
@@ -138,13 +155,13 @@ Executes the build task with dependency checking and parallel execution.
 
 ### Backends & Plugins
 
-**Install via aqua backend (no plugins needed):**
+**Install via the github backend:**
 
 ```bash
-mise use aqua:BurntSushi/ripgrep
+mise use github:BurntSushi/ripgrep
 ```
 
-Uses aqua to download and install ripgrep directly from GitHub releases.
+Downloads the ripgrep release asset from GitHub. No plugin, no aqua registry entry.
 
 **Install Ruby gem tools:**
 
@@ -194,8 +211,8 @@ This skill includes comprehensive documentation in `references/`:
 
 - **cli_reference.md** - Complete command-line reference for all 50+ mise commands with flags, arguments, and examples. Use for detailed syntax of any command.
 - **configuration.md** - Environment variables, settings management, and config file handling. Essential for understanding mise.toml structure and global/local configs.
-- **dev_tools.md** - Backend systems (aqua, ubi, cargo, pipx, gem), plugin management, and comparison with asdf. Critical for choosing the right installation method.
-- **environments.md** - Environment-specific configurations (.mise.staging.toml, etc.) and activation patterns for different deployment contexts.
+- **dev_tools.md** - Backend systems (core, github, aqua, cargo, pipx, gem), plugin management, and comparison with asdf. Read it for how a backend works, not to pick one: this skill installs with core, then github.
+- **environments.md** - Environment-specific configurations (mise.staging.toml, etc.) and activation patterns for different deployment contexts.
 - **getting_started.md** - Installation guide, basic concepts, and initial setup. Start here if new to mise.
 - **tasks.md** - Task definitions, dependencies, caching, and workflow automation. Core documentation for DevOps use cases.
 
@@ -209,12 +226,12 @@ Start with getting_started.md for installation and basic concepts. Focus on simp
 
 - Use `mise use node@latest` to install tools
 - Check `mise ls` to see what's installed
-- Define tasks in .mise.toml for common commands
+- Define tasks in mise.toml for common commands
 
 ### For Intermediate Users
 
 - Explore tasks.md for workflow automation.
-- Learn different backends in dev_tools.md (aqua for CLI tools, pipx for Python packages).
+- Learn the backends in dev_tools.md (github for CLI tools, pipx for Python packages).
 - Use environments.md for project-specific configurations.
 
 ### For Advanced Users
@@ -228,7 +245,7 @@ Start with getting_started.md for installation and basic concepts. Focus on simp
 
 - **Automation**: tasks.md for all workflow and dependency features
 - **Troubleshooting**: cli_reference.md for detailed command options
-- **Multi-environment**: environments.md for .mise.<env>.toml patterns
+- **Multi-environment**: environments.md for mise.<env>.toml patterns
 
 ## Resources
 
