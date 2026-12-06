@@ -1,7 +1,8 @@
 # Hosts that must keep answering, checked by `onecli-stack` and nothing else.
 #
-# This list refuses nothing. Every request from a sandbox is proxied, whatever
-# host it names, because the proxy environment is set at container creation.
+# This list refuses nothing. Every request from a sandbox goes to the gateway,
+# whatever host it names, because the proxy environment is set at container
+# creation and a client that honours it has no other route out.
 # What this file does today is prove reachability: `mise run onecli:status`
 # fetches each host below from inside a sandbox, through the gateway, so a host
 # that stopped answering fails a check instead of a build three days later.

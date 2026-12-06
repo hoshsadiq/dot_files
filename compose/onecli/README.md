@@ -38,7 +38,12 @@ in the `onecli_pgdata` volume. Lose either and the credentials are gone.
 - `mise run onecli:adopt` rebuilds the secrets file from a running stack, which
   is the way back if the file is lost and the vault is still there.
 - `mise run onecli:env` will not generate a new key once the vault volume holds
-data. A new key orphans the vault without saying so.
+data, and it will not do it blind either: if podman cannot be asked whether the
+volume exists, it refuses rather than guess. A new key orphans the vault without
+saying so.
+- An existing machine that still has secrets in a regular `.env` beside this file
+keeps them. `onecli:env` moves that file under `~/.config/onecli/` with every key
+intact, and keeps a copy of it in the backups directory before the move.
 
 ## Upgrading
 
