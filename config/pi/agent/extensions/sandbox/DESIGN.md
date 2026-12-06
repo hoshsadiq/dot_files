@@ -16,7 +16,7 @@ leave the built-in bash in place.
 ## Scope
 
 This covers the bash boundary: container, mounts, volumes, toolchain install, the
-credential proxy, and the fail-closed rule. The host command allowlist and the
+credential gateway, and the fail-closed rule. The host command allowlist and the
 file tool path policy are separate tickets and are not built here.
 
 ## One container per repo
@@ -67,8 +67,9 @@ Refusals are hard-coded and beat any config entry:
 - credentials: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gh`,
   `~/.config/gcloud`, `~/.config/containers`, `~/.config/sops`, `~/.docker`,
   `~/.netrc`, `~/.npmrc`, `~/.pi/agent`, `~/.cargo/credentials.toml`,
-  `~/.terraform.d`, and inside `~/.config/iron-proxy` the CA key, the
-  placeholder and the proxy log
+  `~/.terraform.d`, `~/.config/onecli/agent.env` (the gateway certificates
+  beside it are meant to be mounted), `~/.onecli` (the managing key), and the
+  stores of the CLIs the gateway serves: `~/.config/{argocd,gcx,.jira,glab-cli,rclone}`
 - host caches: `~/.cache`, `~/.local/share/mise`, `~/.local/state`,
   `~/Library/Caches`
 - host binaries: `/bin`, `/sbin`, `/usr`, `/lib`, `/lib64`, `/opt/homebrew`,
@@ -160,75 +161,80 @@ the master base of this branch. That is why the wiring is not in this change.
 
 ## Credentials
 
-A sandbox holds no credential and no placeholder. Every https request it makes
-goes to one proxy on the host, and that proxy adds the GitHub token itself for the
-two hosts that need it.
+A sandbox holds no service key. Every https request it makes goes to a gateway on
+the host, and that gateway adds the key for the host on the way out. What the
+sandbox holds instead is its own agent credential: one vault, one gateway, and
+revocable from the dashboard.
 
-### One proxy, in front of everything
+### One gateway, in front of everything
 
-`mise run proxy:start` starts a single iron-proxy on the host, and nothing stops
-it but the operator or a reboot. It is not tied to a session, so a second repo and
-a second container join the same process with no registration anywhere.
+`compose/onecli` runs the gateway, its API, its dashboard and a database, pinned
+by `ONECLI_VERSION`. `mise run onecli:up` starts them and waits for health.
+Nothing stops them but the operator or a reboot, and no session owns them, so a
+second repo and a second container join without registering anywhere.
 
-The listener binds `127.0.0.1:8899` and nothing else. A container still reaches
-it, because the podman VM forwards `host.containers.internal` to the host's
-loopback. The host's LAN address refuses the connection, which matters because
-this process holds the real token.
+The gateway publishes port 10255. A container reaches it at
+`host.containers.internal:10255`; the dashboard and API sit on 10254 and 10256,
+which the host reads as loopback and a container reads by the same name.
+
+An agent is one row in the gateway's database, minted from the managing key that
+`onecli login` saves. The connect script turns that agent's credential into
+`~/.config/onecli/agent.env` plus two certificates, and the extension reads that
+file at container creation.
 
 ### What the sandbox gets
 
-The proxy is container environment, set once at `podman create`:
+The gateway is container environment, set once at `podman create`, derived from
+that file:
 
 | Variable | Value |
 | --- | --- |
-| `HTTPS_PROXY` | `http://host.containers.internal:8899` |
-| `SSL_CERT_FILE`, `CURL_CA_BUNDLE` | the proxy CA |
-| `NODE_EXTRA_CA_CERTS` | the same CA, because node ignores `SSL_CERT_FILE` |
-| `REQUESTS_CA_BUNDLE` | the same CA, because pip trusts certifi |
-| `GIT_SSL_CAINFO` | the same CA, for git |
-| `GH_TOKEN` | `injected-by-proxy`, a flag rather than a secret |
+| `HTTPS_PROXY`, `HTTP_PROXY`, and their lowercase twins | the gateway URL carrying this agent's credential |
+| `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PGSSLROOTCERT` | the gateway CA bundle, mounted read-only |
+| `NODE_EXTRA_CA_CERTS` | the gateway's own CA, because node ignores `SSL_CERT_FILE` |
+| `ONECLI_API_HOST` | the API by the name a container resolves |
+| `GH_TOKEN`, `GITLAB_TOKEN`, `JIRA_API_TOKEN`, `ARGOCD_AUTH_TOKEN` | `injected-by-proxy` |
 
-`gh` refuses to run without a token in its environment, and the proxy overwrites
-whatever it sends, so that value never leaves the machine. git needs nothing at
-all: the token is added before the first request, so git is never challenged and
-no credential helper runs.
+`gh` and its neighbours refuse to run without a token in their environment, and
+the gateway replaces whatever they send, so those values are flags. git needs
+nothing at all: the header is added before the first request, so git is never
+challenged and no credential helper runs.
+
+The certificates are resolved on the host and mounted at their shape under
+`/home/dev`.
 
 Three consequences follow from intercepting everything:
 
-- The proxy sees plaintext headers for every host the sandbox talks to, not only
-  GitHub.
-- With the proxy down, no sandbox has https at all. Row 7 measures it.
+- The gateway sees plaintext headers for every host the sandbox talks to, not
+  only GitHub.
+- With the gateway down, no sandbox has https at all.
 - A client that honours none of those variables fails closed rather than
   connecting directly, which is the right direction but looks like an outage.
 
-The environment is set at creation, so a regenerated CA needs the container
-recreated. Nothing is emitted unless the CA resolves to a mountable file, and a
-running container that predates the mount is left without the proxy and told why.
+The environment is set at creation, so a minted agent or a rotated certificate
+needs the container recreated. Nothing is emitted unless both certificates mount,
+and a container that predates the mounts is left without the gateway and told why.
 
-### Injection, not substitution
+### Injection is per item, not per scheme in this repo
 
-There is no placeholder to swap, because the proxy decides what to add. Two
-entries, because GitHub's surfaces disagree on the scheme and neither header
-works on the other:
+The policy that used to live here, one rule per host and scheme, is gone. What
+authenticates a request is a vault item. A connected app covers GitHub, GitLab,
+Jira, AWS, AWS Role and Docker Hub, and the gateway already knows the scheme. An
+API key item covers anything else: one host, and the operator picks Bearer, a
+custom header, a URL parameter or a URL path.
 
-| Scheme | Hosts | Why |
-| --- | --- | --- |
-| `Basic x-access-token:<token>` | `github.com`, `gist.github.com` | `git-upload-pack` and `receive-pack` answer only to Basic |
-| Basic, on `/token` only | `ghcr.io` | the registry exchange takes Basic, and the scoped bearer it returns must not be overwritten |
-| `Bearer <token>` | `api.github.com`, `uploads.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `npm.pkg.github.com`, `maven.pkg.github.com`, `nuget.pkg.github.com`, `rubygems.pkg.github.com` | every one of them answers Bearer and refuses Basic for the same request |
+Two limits shaped that:
 
-Those were measured against the live upstreams, not assumed. `raw.githubusercontent.com`
-and `codeload` return 404 anonymously and 200 with the header, and `ghcr.io/token`
-returns 200 to Basic and 403 to Bearer.
+- A generic API-key item cannot send HTTP Basic, so `git push` over HTTPS needs
+  the GitHub connected app rather than a pasted token.
+- A registry returns a scoped bearer after the token exchange, and the gateway
+  cannot rewrite a response body, so that bearer does reach the sandbox. It is
+  short-lived and scoped to one repository.
 
-`require_tls` keeps the token out of any plain HTTP request, which the proxy log
-shows directly: a cleartext request matches no rule and is forwarded with no
-`swapped` annotation. A host with no rule gets no header at all, so a sandbox
-request to anywhere else arrives anonymous.
-
-`objects.githubusercontent.com` deliberately has no rule. Git LFS and workflow
-artifacts arrive there with a signed URL issued by the API call, so a header is
-not what authenticates them.
+A host with no item is forwarded anonymously. Rules narrow what items allow: they
+match host, path and method, and can block, ask for a person's approval, or
+rate-limit each agent. Method and path rules come through `/v2/org/rules`, because
+the dashboard dialog cannot draw them.
 
 ### What a sandbox can do to the operator's GitHub account
 
@@ -240,64 +246,46 @@ point of the design and also the extent of it.
 
 Two things bound that, and neither is a scope.
 
-- The token never leaves the proxy process. Nothing in a sandbox holds a secret,
-  so nothing in a sandbox can be lifted to use somewhere else.
-- `mise run proxy:stop` ends every sandbox's GitHub access at once, and
-  `gh auth login` on the host rotates the token under it.
+- No key leaves the gateway. The sandbox holds its own agent credential, which
+  works only against this gateway and only for the items in its vault.
+- `mise run onecli:down` ends every sandbox's access at once, and the dashboard
+  revokes one agent without touching the others.
 
-A fine-grained token, scoped to the repositories agents actually need, would
-replace this with a deliberately small authority. That is the follow-up. Until
-then the statement above is the accurate one, and no part of this design narrows
-it.
+A vault holding only the items agents need is the scope, and it is the operator's
+to set. Until then the statement above is the accurate one.
 
-### The real token
+### The real keys
 
-`mise run proxy:start` reads it with `gh auth token` on the host, after the
-operator has logged in. It exists in two places: that shell variable and the
-proxy's own environment. It is never written to a file, never placed in a
-container, never passed as an argument and never logged. Rotating it means
-`gh auth login`, then `mise run proxy:stop` and `mise run proxy:start`.
+They live in the gateway's Postgres, encrypted with `SECRET_ENCRYPTION_KEY` from
+`compose/onecli/.env`. Only the gateway decrypts them, at request time. Rotating
+one is an edit on the item's page: agents use the new value on their next request.
 
-### Long lived, not managed
+### Long lived, but not managed
 
-`nohup` keeps the proxy alive when the terminal that started it closes, so it
-survives a logout. It does not survive a reboot, because nothing has registered
-it with launchd. Bring it back with `mise run proxy:start` and check it with
-`mise run proxy:status`.
+The stack restarts with the machine's container runtime only if you tell it to.
+It does not survive a reboot on its own. Bring it back with `mise run onecli:up`
+and check it with `mise run onecli:status`.
 
-### With the proxy down
+### With the gateway down
 
-No sandbox has https at all, not only remote git and gh. The proxy sits in front
+No sandbox has https at all, not only remote git and gh. The gateway sits in front
 of every client, so a closed port is a closed network. There is no fallback, and
 nothing on the host is consulted at any point.
 
 ### What this does not cover
 
 SSH remotes. A remote of the form `git@github.com:owner/repo` uses ssh, which the
-proxy refuses as a non-HTTP protocol, and the container holds no key. HTTPS
+gateway refuses as a non-HTTP protocol, and the container holds no key. HTTPS
 remotes only.
 
-Filtering. Everything is intercepted and everything is forwarded. The proxy is a
-chokepoint for credentials, not a policy engine, and nothing here stops a sandbox
-from reaching a host it wants.
-
-### Scaffolding, and what moves later
-
-The allowlist went away, and with it the idea that the proxy polices egress. It
-existed to keep a placeholder out of reach, and it turned into a list every
-toolchain had to be added to. Injection removes both the placeholder and the list.
-
-The sandbox also gets an unused copy of iron-proxy, because `mise.toml` installs
-it for the workspace and the workspace is what the container installs. It costs
-a download and does nothing until something needs to test the policy from inside.
-
-What stays on the host for good: the proxy process, the CA private key, the
-token read, and the four `proxy:*` tasks. None of it is agent code.
+`kubectl` against a cluster that authenticates with client certificates. A
+kubeconfig carries key material, so it stays an opt-in read-only mount rather
+than something the gateway can supply.
 
 ## Tasks
 
-The four `proxy:*` tasks are scripts under `mise/tasks/proxy/`, which mise
-registers by directory. The sandbox tasks stay inline in `mise.toml`.
+The `onecli:*` tasks are scripts under `mise/tasks/onecli/`, which mise registers
+by directory. The sandbox tasks stay inline in `mise.toml`.
 
 Build the image once before the first session, otherwise bash refuses because
 `--pull never` finds nothing.
@@ -305,7 +293,7 @@ Build the image once before the first session, otherwise bash refuses because
 - `mise run sandbox:build` builds the image named in `config.json`
 - `mise run sandbox:stats` shows memory, cpu and pids per sandbox container
 - `mise run sandbox:prune` removes exited containers and dangling sandbox volumes
-- `mise run proxy:ca` generates the CA this machine uses, once
-- `mise run proxy:start` starts the shared proxy, or reports it already running
-- `mise run proxy:stop` stops it, which leaves every sandbox without https
-- `mise run proxy:status` reports its pid and url
+- `mise run onecli:env` writes the stack's `.env` with fresh secrets, once
+- `mise run onecli:up` starts the stack and waits for health
+- `mise run onecli:down` stops it, which leaves every sandbox without https
+- `mise run onecli:status` reports each service and whether its port answers

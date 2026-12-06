@@ -4,8 +4,8 @@ import {
 	createSandboxBashOperations,
 	ensureSandbox,
 	loadSandboxSettings,
-	proxyObstacle,
-	resolveProxy,
+	onecliObstacle,
+	resolveOnecli,
 	SandboxUnavailableError,
 	type SandboxSettings,
 	sandboxNames,
@@ -58,27 +58,27 @@ export default function (pi: ExtensionAPI) {
 		try {
 			const resolved = loadSandboxSettings(workspace, { projectTrusted: ctx.isProjectTrusted() });
 			const names = sandboxNames(workspace, resolved);
-			const proxy = resolveProxy(resolved);
+			const onecli = resolveOnecli(resolved);
 			operations = createSandboxBashOperations(names);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("muted", `Sandbox: starting ${names.container}`));
 			// The credential path is part of preparation, so a command that starts
 			// before it is settled waits rather than running unauthenticated.
 			preparation = (async () => {
-				const warnings = await ensureSandbox(names, resolved, proxy);
+				const warnings = await ensureSandbox(names, resolved, onecli);
 				ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
 				for (const warning of warnings) ctx.ui.notify(`Sandbox mount ${warning}`, "warning");
 				// Reusing a container keeps its old mounts and its old image, so the
 				// credential path is offered only when the container can use it. Half
-				// a proxy fails in ways that look like anything but a proxy.
-				const obstacle = await proxyObstacle(names, proxy);
-				if (proxy.warning) {
-					ctx.ui.notify(`Sandbox proxy: ${proxy.warning}`, "warning");
+				// a gateway fails in ways that look like anything but a gateway.
+				const obstacle = await onecliObstacle(names, onecli);
+				if (onecli.warning) {
+					ctx.ui.notify(`Sandbox gateway: ${onecli.warning}`, "warning");
 					return;
 				}
 				if (obstacle) {
 					ctx.ui.notify(
-						`Sandbox proxy: ${names.container} ${obstacle}, so this session has no credential path. ` +
-							`Run \`mise run sandbox:build\` and \`podman rm -f ${names.container}\`, then restart pi.`,
+						`Sandbox gateway: ${names.container} ${obstacle}, so this session has no credential path. ` +
+							`Run \`podman rm -f ${names.container}\`, then restart pi.`,
 						"warning",
 					);
 					return;

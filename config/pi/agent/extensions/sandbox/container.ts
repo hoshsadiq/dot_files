@@ -13,18 +13,18 @@ export interface SandboxSettings {
 	pidsLimit: number;
 	volumes: { cache: string; mise: string; modules: string };
 	mounts: { readOnly: string[]; repoReadOnly: string[]; credentials: string[] };
-	proxy?: ProxySettings;
+	onecli?: OneCLISettings;
 }
 
-/** gh refuses to start without a token; the proxy overwrites whatever it sends. */
-export interface ProxySettings {
-	url: string;
-	caCert: string;
+/** The file the connect script writes: the agent's credential and proxy settings. */
+export interface OneCLISettings {
+	agentEnv: string;
 }
 
-export interface ProxySetup {
-	url?: string;
-	mount?: Mount;
+/** What the container needs to reach the gateway, derived from that file. */
+export interface OneCLISetup {
+	env?: Record<string, string>;
+	mounts?: Mount[];
 	warning?: string;
 }
 
@@ -76,12 +76,10 @@ const SECRETS = [
 	".config/gh",
 	".config/gcloud",
 	".config/containers",
-	// The proxy CA key, not its certificate: the sandbox is handed ca.crt, and
-	// anything that can mint certificates this proxy's clients trust must stay out.
-	".config/iron-proxy/ca.key",
-	// The log records the paths other sandboxes asked for, and rotation numbers it.
-	".config/iron-proxy/proxy.log*",
-	".config/iron-proxy/policy.sha",
+	// The agent's own credential. The certificates beside it are meant to be mounted.
+	".config/onecli/agent.env",
+	// The managing key: it can mint an agent for any vault.
+	".onecli",
 	// Credential stores for the CLIs the proxy serves.
 	".config/argocd",
 	".config/gcx",
@@ -145,14 +143,14 @@ function mountsOf(config: Record<string, unknown>, key: keyof SandboxSettings["m
 	return Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
 }
 
-function proxyOf(defaults: Record<string, unknown>): ProxySettings | undefined {
-	const proxy = defaults.proxy;
-	if (proxy === undefined || proxy === null) return undefined;
-	const { url, caCert } = (proxy ?? {}) as Record<string, unknown>;
-	if (typeof url !== "string" || typeof caCert !== "string" || !url || !caCert) {
-		throw new SandboxUnavailableError("sandbox config needs proxy.url and proxy.caCert");
+function onecliOf(defaults: Record<string, unknown>): OneCLISettings | undefined {
+	const onecli = defaults.onecli;
+	if (onecli === undefined || onecli === null) return undefined;
+	const { agentEnv } = (onecli ?? {}) as Record<string, unknown>;
+	if (typeof agentEnv !== "string" || !agentEnv) {
+		throw new SandboxUnavailableError("sandbox config needs onecli.agentEnv");
 	}
-	return { url, caCert };
+	return { agentEnv };
 }
 
 function readOverride(workspace: string, projectTrusted: boolean): Record<string, unknown> {
@@ -181,7 +179,7 @@ function buildSettings(defaults: Record<string, unknown>, override: Record<strin
 			// Credentials are never a default. Only a trusted repo may ask, by name.
 			credentials: mountsOf(override, "credentials"),
 		},
-		proxy: proxyOf(defaults),
+		onecli: onecliOf(defaults),
 	};
 }
 
@@ -310,27 +308,81 @@ export function resolveReadOnlyMounts(
 	return { mounts, warnings };
 }
 
-/**
- * The environment that puts one sandboxed command in front of the proxy.
- *
- * It routes github.com and nothing else: git gets a url-scoped proxy, and gh
- * gets the variables its wrapper reads. Everything else in the sandbox keeps
- * its own direct egress, so a stale allowlist entry can never look like a
- * network outage to a toolchain.
- *
- * Nothing is emitted unless the CA resolves to a mountable file, because a
- * proxy without a trusted CA fails every request it is handed.
- */
-export function resolveProxy(settings: SandboxSettings): ProxySetup {
-	const proxy = settings.proxy;
-	if (!proxy) return {};
-	const { mounts, warnings } = resolveReadOnlyMounts([{ path: proxy.caCert, required: false }]);
-	const mount = mounts[0];
-	if (!mount) {
-		const reason = warnings[0] ?? `${proxy.caCert} does not exist on this host`;
-		return { warning: `${reason}, so git and gh have no credential path` };
+function readAgentEnv(path: string): Record<string, string> | undefined {
+	let text: string;
+	try {
+		const absolute = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
+		text = readFileSync(absolute, "utf8");
+	} catch {
+		return undefined;
 	}
-	return { url: proxy.url, mount };
+	const values: Record<string, string> = {};
+	for (const line of text.split("\n")) {
+		const match = /^export ([A-Za-z_][A-Za-z0-9_]*)=(?:'(.*)'|"?(.*?)"?)$/.exec(line.trim());
+		if (match) values[match[1]] = match[2] ?? match[3] ?? "";
+	}
+	return values;
+}
+
+interface Placements {
+	mounts: Mount[];
+	bundle: string;
+	nodeCa: string;
+}
+
+function placeCertificates(values: Record<string, string>): Placements | { warning: string } {
+	const certs = [...new Set([values.SSL_CERT_FILE, values.NODE_EXTRA_CA_CERTS].filter((p): p is string => Boolean(p)))];
+	const { mounts, warnings } = resolveReadOnlyMounts(certs.map((path) => ({ path, required: false })));
+	if (mounts.length !== certs.length) {
+		const reason = warnings[0] ?? "a gateway certificate is missing";
+		return { warning: `${reason}, so nothing in the sandbox has a credential path` };
+	}
+	const placed = new Map(certs.map((path, index) => [path, mounts[index].destination]));
+	const bundle = placed.get(values.SSL_CERT_FILE ?? "") ?? mounts[0].destination;
+	return { mounts, bundle, nodeCa: placed.get(values.NODE_EXTRA_CA_CERTS ?? "") ?? bundle };
+}
+
+/** Point the API address at the host by the name a container can resolve. */
+function containerApiHost(value: string | undefined): string {
+	return (value ?? "").replace(/\/\/(127\.0\.0\.1|localhost)(:|$)/, "//host.containers.internal$2");
+}
+
+function gatewayEnv(values: Record<string, string>, proxy: string, placed: Placements): Record<string, string> {
+	const env: Record<string, string> = {
+		HTTPS_PROXY: proxy,
+		HTTP_PROXY: proxy,
+		https_proxy: proxy,
+		http_proxy: proxy,
+		SSL_CERT_FILE: placed.bundle,
+		CURL_CA_BUNDLE: placed.bundle,
+		REQUESTS_CA_BUNDLE: placed.bundle,
+		GIT_SSL_CAINFO: placed.bundle,
+		PGSSLROOTCERT: placed.bundle,
+		NODE_EXTRA_CA_CERTS: placed.nodeCa,
+		ONECLI_API_HOST: containerApiHost(values.ONECLI_API_HOST),
+	};
+	if (values.NO_PROXY) env.NO_PROXY = values.NO_PROXY;
+	return env;
+}
+
+/**
+ * Everything the container needs to send its traffic through the gateway: the
+ * proxy URL carrying the agent's own credential, the certificates to trust, and
+ * those certificates mounted where the variables point.
+ *
+ * Nothing is emitted unless both certificates mount, because a proxy whose CA
+ * the client cannot read fails every request it is handed.
+ */
+export function resolveOnecli(settings: SandboxSettings): OneCLISetup {
+	const onecli = settings.onecli;
+	if (!onecli) return {};
+	const values = readAgentEnv(onecli.agentEnv);
+	if (!values) return { warning: `${onecli.agentEnv} does not exist, so nothing in the sandbox has a credential path` };
+	const proxy = values.HTTPS_PROXY ?? values.https_proxy;
+	if (!proxy) return { warning: `${onecli.agentEnv} carries no HTTPS_PROXY` };
+	const placed = placeCertificates(values);
+	if ("warning" in placed) return placed;
+	return { env: gatewayEnv(values, proxy, placed), mounts: placed.mounts }; 
 }
 
 function logLines(names: SandboxNames, lines: string[]): void {
@@ -400,7 +452,7 @@ function firstLine(text: string): string {
 	return line ? (line.length > 160 ? `${line.slice(0, 157)}...` : line) : "no output";
 }
 
-function containerEnvironment(names: SandboxNames, settings: SandboxSettings, proxy?: ProxySetup): string[] {
+function containerEnvironment(names: SandboxNames, settings: SandboxSettings, onecli?: OneCLISetup): string[] {
 	const cpus = String(settings.cpus);
 	const env: Record<string, string> = {
 		HOME: CONTAINER_HOME,
@@ -435,19 +487,10 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings, pr
 		AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
 		AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
 	};
-	// The proxy is container wide, so every https client needs it and every one
-	// of them has to trust the certificate it mints. These are the names the
-	// common clients read; a client none of them covers fails closed.
-	if (proxy?.mount) {
-		Object.assign(env, {
-			HTTPS_PROXY: proxy.url,
-			SSL_CERT_FILE: proxy.mount.destination,
-			CURL_CA_BUNDLE: proxy.mount.destination,
-			REQUESTS_CA_BUNDLE: proxy.mount.destination,
-			NODE_EXTRA_CA_CERTS: proxy.mount.destination,
-			GIT_SSL_CAINFO: proxy.mount.destination,
-		});
-	}
+	// Every https client in the container goes through the gateway, and each one
+	// has to trust the certificate it mints. A client none of these names
+	// covers fails closed rather than leaking a request.
+	if (onecli?.env) Object.assign(env, onecli.env);
 	return Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]);
 }
 
@@ -477,16 +520,17 @@ export async function containerHasMount(name: string, destination: string): Prom
 	return result.stdout.split("\n").some((line) => line.trim() === destination);
 }
 
-export async function proxyObstacle(names: SandboxNames, proxy: ProxySetup): Promise<string | undefined> {
-	if (!proxy.mount) return undefined;
-	if (!(await containerHasMount(names.container, proxy.mount.destination))) return "predates the proxy CA mount";
+export async function onecliObstacle(names: SandboxNames, onecli: OneCLISetup): Promise<string | undefined> {
+	for (const mount of onecli.mounts ?? []) {
+		if (!(await containerHasMount(names.container, mount.destination))) return "predates the gateway certificate mount";
+	}
 	return undefined;
 }
 
 export async function createContainer(
 	names: SandboxNames,
 	settings: SandboxSettings,
-	proxy?: ProxySetup,
+	onecli?: OneCLISetup,
 ): Promise<string[]> {
 	const entries = [
 		...settings.mounts.readOnly.map((path) => ({ path, required: false })),
@@ -494,7 +538,7 @@ export async function createContainer(
 		...settings.mounts.credentials.map((path) => ({ path, required: true, credential: true })),
 	];
 	const { mounts, warnings } = resolveReadOnlyMounts(entries);
-	if (proxy?.mount) mounts.push(proxy.mount);
+	for (const mount of onecli?.mounts ?? []) mounts.push(mount);
 	logLines(names, warnings);
 	mkdirSync(names.scratchDir, { recursive: true, mode: 0o700 });
 	const args = [
@@ -543,7 +587,7 @@ export async function createContainer(
 	const gitDir = gitCommonDir(names.workspace);
 	if (gitDir) args.push("--volume", `${gitDir}:${gitDir}:rw,z`);
 	for (const mount of mounts) args.push("--volume", `${mount.source}:${mount.destination}:ro,z`);
-	args.push(...containerEnvironment(names, settings, proxy));
+	args.push(...containerEnvironment(names, settings, onecli));
 	args.push(settings.image, "sleep", "infinity");
 	const result = await podman(args, 5 * 60 * 1000);
 	if (result.code !== 0) {
@@ -649,11 +693,11 @@ async function runMiseInstall(names: SandboxNames): Promise<string[]> {
 export async function ensureSandbox(
 	names: SandboxNames,
 	settings: SandboxSettings,
-	proxy?: ProxySetup,
+	onecli?: OneCLISetup,
 ): Promise<string[]> {
 	return withRepoLock(names.lockFile, async () => {
 		let warnings: string[] = [];
-		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings, proxy);
+		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings, onecli);
 		if (!(await containerRunning(names.container))) {
 			const result = await podman(["start", names.container], 2 * 60 * 1000);
 			if (result.code !== 0) {

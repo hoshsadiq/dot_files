@@ -3,56 +3,94 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadSandboxSettings, resolveProxy, type SandboxSettings } from "./container.ts";
+import { loadSandboxSettings, resolveOnecli, type SandboxSettings } from "./container.ts";
 
-function tempCa(t: { after: (fn: () => void) => void }): string {
-	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-ca-"));
+const PROXY = "http://x:oc_agent_test@host.containers.internal:10255";
+
+function agentHome(t: { after: (fn: () => void) => void }): { env: string; ca: string; bundle: string } {
+	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-onecli-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const path = join(dir, "ca.crt");
-	writeFileSync(path, "-----BEGIN CERTIFICATE-----\nnot a real cert\n-----END CERTIFICATE-----\n");
-	return path;
+	const ca = join(dir, "gateway-ca.pem");
+	const bundle = join(dir, "ca-bundle.pem");
+	for (const path of [ca, bundle]) writeFileSync(path, "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n");
+	const env = join(dir, "agent.env");
+	writeFileSync(
+		env,
+		[
+			`export HTTPS_PROXY='${PROXY}'`,
+			`export SSL_CERT_FILE='${bundle}'`,
+			`export NODE_EXTRA_CA_CERTS='${ca}'`,
+			"export ONECLI_API_HOST='http://localhost:10256'",
+			"export NO_PROXY='localhost,127.0.0.1'",
+		].join("\n"),
+	);
+	return { env, ca, bundle };
 }
 
-function withProxy(caCert: string): SandboxSettings {
-	const settings = loadSandboxSettings(process.cwd());
-	return { ...settings, proxy: { url: "http://host.containers.internal:8899", caCert } };
+function withAgentEnv(agentEnv: string): SandboxSettings {
+	return { ...loadSandboxSettings(process.cwd()), onecli: { agentEnv } };
 }
 
-test("the shipped config names every proxy field", () => {
+test("the shipped config names the agent's env file", () => {
 	const settings = loadSandboxSettings(process.cwd());
-	assert.ok(settings.proxy);
-	assert.match(settings.proxy.url, /^http:\/\/[^\s]+:\d+$/);
-	assert.match(settings.proxy.caCert, /\S/);
+	assert.ok(settings.onecli);
+	assert.match(settings.onecli.agentEnv, /onecli\/agent\.env$/);
 });
 
-test("no proxy block means no environment and no mount", () => {
-	const settings = loadSandboxSettings(process.cwd());
-	assert.deepEqual(resolveProxy({ ...settings, proxy: undefined }), {});
+test("no onecli block means no environment and no mount", () => {
+	assert.deepEqual(resolveOnecli({ ...loadSandboxSettings(process.cwd()), onecli: undefined }), {});
 });
 
-test("a resolved CA gives a mount under the container home", (t) => {
-	const setup = resolveProxy(withProxy(tempCa(t)));
+test("a complete agent.env yields the proxy environment and both certificate mounts", (t) => {
+	const { env, ca, bundle } = agentHome(t);
+	const setup = resolveOnecli(withAgentEnv(env));
 	assert.equal(setup.warning, undefined);
-	assert.equal(setup.mount?.destination.startsWith("/home/dev/"), true);
-	assert.equal(setup.url, "http://host.containers.internal:8899");
+	assert.equal(setup.env?.HTTPS_PROXY, PROXY);
+	assert.equal(setup.env?.GIT_SSL_CAINFO, setup.env?.SSL_CERT_FILE);
+	assert.match(setup.env?.SSL_CERT_FILE ?? "", /^\/home\/dev\//);
+	assert.match(setup.env?.NODE_EXTRA_CA_CERTS ?? "", /gateway-ca\.pem$/);
+	assert.equal(setup.mounts?.length, 2);
+	assert.deepEqual(
+		setup.mounts?.map((mount) => mount.source).sort(),
+		[realpathSync(bundle), realpathSync(ca)].sort(),
+	);
 });
 
-test("a missing CA withholds the whole proxy", (t) => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-noca-"));
+test("the API address is rewritten to the name a container resolves", (t) => {
+	const { env } = agentHome(t);
+	const setup = resolveOnecli(withAgentEnv(env));
+	assert.equal(setup.env?.ONECLI_API_HOST, "http://host.containers.internal:10256");
+});
+
+test("an absent agent.env withholds the whole gateway", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-noenv-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const setup = resolveProxy(withProxy(join(dir, "absent.crt")));
-assert.equal(setup.mount, undefined);
-	assert.match(setup.warning ?? "", /absent\.crt/);
+	const setup = resolveOnecli(withAgentEnv(join(dir, "agent.env")));
+	assert.equal(setup.env, undefined);
+	assert.match(setup.warning ?? "", /agent\.env does not exist/);
 });
 
-test("a CA under a denied path is refused", () => {
-	const setup = resolveProxy(withProxy("~/.ssh/id_ed25519"));
-assert.match(setup.warning ?? "", /refused/);
+test("an agent.env without a proxy URL withholds the gateway", (t) => {
+	const { env } = agentHome(t);
+	writeFileSync(env, "export NO_PROXY='localhost'\n");
+	const setup = resolveOnecli(withAgentEnv(env));
+	assert.equal(setup.env, undefined);
+	assert.match(setup.warning ?? "", /no HTTPS_PROXY/);
 });
 
-test("the mount lands under the container home, not the host home", (t) => {
-	const ca = tempCa(t);
-	const setup = resolveProxy(withProxy(ca));
-	assert.equal(setup.mount?.source, realpathSync(ca));
-	assert.equal(setup.mount?.destination.startsWith(homedir()), false);
+test("a missing certificate withholds the gateway rather than half of it", (t) => {
+	const { env } = agentHome(t);
+	writeFileSync(env, `export HTTPS_PROXY='${PROXY}'\nexport SSL_CERT_FILE='${join(tmpdir(), "absent.pem")}'\n`);
+	const setup = resolveOnecli(withAgentEnv(env));
+	assert.equal(setup.env, undefined);
+	assert.match(setup.warning ?? "", /absent\.pem/);
+});
+
+test("the credentials live under the container home, never the host home", (t) => {
+	const { env } = agentHome(t);
+	const setup = resolveOnecli(withAgentEnv(env));
+	for (const mount of setup.mounts ?? []) {
+		assert.equal(mount.destination.startsWith(homedir()), false);
+		assert.equal(mount.destination.startsWith("/home/dev/"), true);
+	}
 });

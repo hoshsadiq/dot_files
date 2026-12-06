@@ -9,9 +9,8 @@
 		"mise": "pi-sbx-mise",
 		"modules": "pi-sbx-modules"
 	},
-	"proxy": {
-		"url": "http://host.containers.internal:8899",
-		"caCert": "~/.config/iron-proxy/ca.crt"
+	"onecli": {
+		"agentEnv": "~/.config/onecli/agent.env"
 	},
 	"mounts": {
 		"readOnly": ["~/.gitconfig", "~/.config/git/ignore", "~/.config/mise/config.toml"]

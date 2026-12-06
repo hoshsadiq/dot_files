@@ -29,10 +29,10 @@ copy of it belongs in your password manager.
 the Dockerfile, which podman ignores, so `web` and `gateway` wait on
 `condition: service_healthy` forever. The probe is the same endpoint.
 
-**`ONECLI_BIND_HOST=0.0.0.0`.** Loopback inside the podman VM is not reachable
-from another container on that VM, so sandboxes could not see the gateway.
-On macOS the podman machine forwards published ports to the host's loopback, so
-this does not widen the exposure.
+**`ONECLI_BIND_HOST` is set explicitly.** It stayed at loopback, and that is
+enough: the podman machine forwards the published port, so a sandbox reaches the
+gateway at `host.containers.internal:10255`, and a request from the LAN is
+refused. Measured, once with the default and once from another container.
 
 ## What the sandbox gets
 
