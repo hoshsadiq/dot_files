@@ -77,8 +77,15 @@ agent_var() {
 	sed -n "s/^export $1='\\(.*\\)'/\\1/p" "$AGENT_ENV" | tail -1
 }
 
+# BSD and GNU stat disagree on both the flag and what they print when it is
+# wrong, so the implementation is chosen by trying it on a file that always
+# exists rather than by the failure of a real call.
 file_mode() {
-	stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null || printf 'unknown'
+	if stat -c '%a' /dev/null >/dev/null 2>&1; then
+		stat -c '%a' "$1" 2>/dev/null || printf 'unknown'
+	else
+		stat -f '%Lp' "$1" 2>/dev/null || printf 'unknown'
+	fi
 }
 
 pinned_version() {
@@ -221,7 +228,8 @@ adopt() {
 		fail "could not read the environment of $container"
 	work="$(mktemp "$STATE_DIR/.adopt.XXXXXX")"
 	chmod 600 "$work"
-	trap 'rm -f "$work"' EXIT
+	# ${work:-}, because the trap runs when the local has already gone out of scope.
+	trap 'rm -f "${work:-}"' EXIT
 	local -a wanted=(SECRET_ENCRYPTION_KEY GATEWAY_INTERNAL_SECRET CREDENTIAL_PEPPER_SECRET
 		BETTER_AUTH_SECRET POSTGRES_PASSWORD SECRET_ENCRYPTION_FORMAT ONECLI_VERSION
 		ONECLI_BIND_HOST ONECLI_EXTERNAL_URL ONECLI_AGENT_PROXY_ADDRESS ONECLI_AGENT_PROXY_SCHEME
@@ -579,7 +587,7 @@ report_health() {
 
 report_sandbox() {
 	local version
-	[ -n "$CONTAINER" ] || CONTAINER="$(podman ps --filter label=pi-sbx.repo --format '{{.Names}}' 2>/dev/null | head -1)"
+	[ -n "$CONTAINER" ] || CONTAINER="$(podman ps --filter label=pi-sbx.repo --format '{{.Names}}' 2>/dev/null | head -1 || true)"
 	if [ -z "$CONTAINER" ]; then
 		say "sandbox     skipped, no sandbox container is running to probe from"
 	elif version="$(sandbox_probe "$CONTAINER")"; then
@@ -628,8 +636,12 @@ cmd_status() {
 cmd_egress() {
 	parse_container_arg "$@"
 	resolve_urls
-	[ -n "$CONTAINER" ] || CONTAINER="$(podman ps --filter label=pi-sbx.repo --format '{{.Names}}' 2>/dev/null | head -1)"
-	egress_status "$CONTAINER"
+	JSON_FAILURE=1
+	[ -n "$CONTAINER" ] || CONTAINER="$(podman ps --filter label=pi-sbx.repo --format '{{.Names}}' 2>/dev/null | head -1 || true)"
+	if egress_status "$CONTAINER"; then
+		return 0
+	fi
+	fail "a host on $EGRESS_HOSTS did not answer through the gateway" "mise run onecli:up, then mise run onecli:egress"
 }
 
 # Both irreplaceable things: the volume holding the vault, and the key that
