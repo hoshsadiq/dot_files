@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+main=$(git main-branch)
+
+git fetch --prune
+
+# Remove worktrees whose remote branch is gone
+git worktree list --porcelain \
+  | awk 'BEGIN{skip=1} /^$/{skip=0; next} skip{next} /^worktree /{wt=$2} /^branch /{print wt, substr($2,12)}' \
+  | while read -r wt branch; do
+      track=$(git for-each-ref --format='%(upstream:track)' "refs/heads/$branch")
+      [ "$track" = '[gone]' ] && git worktree remove --force "$wt"
+    done || true
+
+# Remove branches merged into main
+git branch --merged "$main" \
+  | awk -v m="$main" '!/^[*+]/ && $1 != m {print $1}' \
+  | xargs -r git branch -D || true
+
+# Remove branches whose remote is gone
+git branch -v \
+  | awk '!/^[*+]/ && /\[gone\]/ {print $1}' \
+  | xargs -r git branch -D || true
+
+# Summary: remaining worktrees
+echo 'Remaining worktrees:'
+git worktree list --porcelain \
+  | awk 'BEGIN{skip=1} /^$/{skip=0; next} skip{next} /^worktree /{wt=$2} /^branch /{print wt, substr($2,12)}' \
+  | while read -r wt branch; do
+      ahead=$(git rev-list --count "origin/$main..$branch" 2>/dev/null || echo '?')
+      last=$(git log -1 --format='%cr' "$branch" 2>/dev/null || echo '?')
+      pr=$(gh pr list --head "$branch" --state all --json number,state,title --limit 1 2>/dev/null)
+      pr_state=$(echo "$pr" | jq -r '.[0].state // "(no PR)"')
+      pr_num=$(echo "$pr" | jq -r 'if .[0].number then "#\(.[0].number)" else "" end')
+      printf '  %-55s  %-8s %-6s  %s ahead  last: %s\n' "$branch" "$pr_state" "$pr_num" "$ahead" "$last"
+    done
+
+# Summary: remaining branches
+echo ''
+echo 'Remaining branches:'
+git branch -v \
+  | awk '!/^[*+]/' \
+  | awk -v m="$main" '$1 != m {print $1}' \
+  | while read -r branch; do
+      ahead=$(git rev-list --count "origin/$main..$branch" 2>/dev/null || echo '?')
+      last=$(git log -1 --format='%cr' "$branch" 2>/dev/null || echo '?')
+      pr=$(gh pr list --head "$branch" --state all --json number,state,title --limit 1 2>/dev/null)
+      pr_state=$(echo "$pr" | jq -r '.[0].state // "(no PR)"')
+      pr_num=$(echo "$pr" | jq -r 'if .[0].number then "#\(.[0].number)" else "" end')
+      printf '  %-55s  %-8s %-6s  %s ahead  last: %s\n' "$branch" "$pr_state" "$pr_num" "$ahead" "$last"
+    done
