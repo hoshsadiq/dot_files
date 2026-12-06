@@ -16,16 +16,11 @@ export interface PreflightResult {
 	fix?: string;
 }
 
-/** Names the piece and the command that fixes it by hand. */
-export interface PreflightFailure extends PreflightResult {
-	ok: false;
-	detail: string;
-	fix?: string;
-}
-
 const SEAM = "bin/onecli-stack";
-// A cold podman machine start is the slow part, and the seam bounds it itself.
-const TIMEOUT_MS = 12 * 60 * 1000;
+// Above the seam's own worst case (lock 600s + machine 300s + stack 180s), so a
+// bounded, named failure from the seam wins over this one, which cannot name a
+// piece.
+const TIMEOUT_MS = 30 * 60 * 1000;
 
 /**
  * The seam ships beside this extension, so the repo is found by walking up from
@@ -76,7 +71,9 @@ export function runStack(
 	onProgress: (line: string) => void,
 ): Promise<PreflightResult> {
 	return new Promise((resolve) => {
-		const child = spawn("bash", [command, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+		// Its own process group, so the timeout can end the compose or podman work
+		// the seam started rather than only the shell that was waiting on it.
+		const child = spawn("bash", [command, ...args], { stdio: ["ignore", "pipe", "pipe"], detached: true });
 		let stdout = "";
 		let stderr = "";
 		let pending = "";
@@ -88,7 +85,13 @@ export function runStack(
 			resolve(result);
 		};
 		const timer = setTimeout(() => {
-			child.kill("SIGKILL");
+			if (child.pid) {
+				try {
+					process.kill(-child.pid, "SIGKILL");
+				} catch {
+					child.kill("SIGKILL");
+				}
+			}
 			settle({ ok: false, detail: `the OneCLI stack did not settle within ${TIMEOUT_MS / 60000} minutes` });
 		}, TIMEOUT_MS);
 

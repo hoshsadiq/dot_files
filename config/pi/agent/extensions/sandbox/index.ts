@@ -21,6 +21,18 @@ function refuse(detail: string, fix?: string): SandboxUnavailableError {
 	return new SandboxUnavailableError(`${detail}${fix ? `. By hand: ${fix}` : ""}`);
 }
 
+/** The seam ships in the repo that installs this extension, so find it once. */
+function seam(): string {
+	const command = resolveStackCommand();
+	if (!command) {
+		throw refuse(
+			"the OneCLI stack command bin/onecli-stack is missing from the checkout that installs this extension",
+			"git -C ~/dot_files pull, so the checkout has it",
+		);
+	}
+	return command;
+}
+
 /**
  * The whole credential chain, settled before a container exists, because the
  * proxy environment is fixed at creation. A session with no agent file has
@@ -28,22 +40,14 @@ function refuse(detail: string, fix?: string): SandboxUnavailableError {
  */
 async function gatewayChain(onecli: OneCLISetup, status: Status): Promise<OneCLISetup | undefined> {
 	if (!onecli.env) return undefined;
-	const command = resolveStackCommand();
-	if (!command) {
-		throw refuse("the OneCLI stack command is missing from the repo that installs this extension", "bash install/pi-setup.sh");
-	}
-	const result = await runStack(command, ["ensure"], status);
+	const result = await runStack(seam(), ["ensure"], status);
 	if (!result.ok) throw refuse(result.detail ?? "the OneCLI stack is not up", result.fix);
 	return onecli;
 }
 
 /** A created container still has to reach the gateway the environment names. */
 async function reachableFrom(container: string, status: Status): Promise<void> {
-	const command = resolveStackCommand();
-	if (!command) {
-		throw refuse("the OneCLI stack command is missing from the repo that installs this extension", "bash install/pi-setup.sh");
-	}
-	const result = await runStack(command, ["probe", "--from-container", container], status);
+	const result = await runStack(seam(), ["probe", "--from-container", container], status);
 	if (!result.ok) throw refuse(result.detail ?? "the gateway is unreachable", result.fix);
 }
 
@@ -127,7 +131,7 @@ export default function (pi: ExtensionAPI) {
 				if (gateway) await reachableFrom(names.container, status);
 				ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
 				for (const warning of warnings) notify(`Sandbox mount ${warning}`, "warning");
-				await announceGateway(names, onecli, notify);
+				await announceGateway(names, gateway ?? onecli, notify);
 			})();
 			await preparation;
 		} catch (error) {

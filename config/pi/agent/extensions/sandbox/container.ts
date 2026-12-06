@@ -78,6 +78,10 @@ const SECRETS = [
 	".config/containers",
 	// The agent's own credential. The certificates beside it are meant to be mounted.
 	".config/onecli/agent.env",
+	// The stack's own secrets: the key that decrypts the vault, and the backups
+	// that hold a copy of that key beside a dump of the whole database.
+	".config/onecli/stack.env",
+	".config/onecli/backups",
 	// The managing key: it can mint an agent for any vault.
 	".onecli",
 	// Credential stores for the CLIs the proxy serves.
@@ -284,6 +288,13 @@ export function resolveReadOnlyMounts(
 	for (const entry of entries) {
 		const absolute = resolve(entry.path.startsWith("~") ? join(homedir(), entry.path.slice(1)) : entry.path);
 		const resolved = hostPath(absolute);
+		// A denied path is refused whether or not it is on disk, so a config that
+		// names one is told off now rather than when the file appears.
+		const reason = refusalReason(absolute, resolved ?? absolute);
+		if (reason) {
+			warnings.push(`${entry.path} ${reason}`);
+			continue;
+		}
 		if (!resolved) {
 			if (entry.required) throw new SandboxUnavailableError(`sandbox mount source does not exist: ${entry.path}`);
 			warnings.push(`skipped: ${entry.path} does not exist on this host`);
@@ -296,11 +307,6 @@ export function resolveReadOnlyMounts(
 			}
 			mounts.push({ source: resolved, destination: containerDestination(absolute) });
 			warnings.push(`mounted credential ${entry.path} read-only`);
-			continue;
-		}
-		const reason = refusalReason(absolute, resolved);
-		if (reason) {
-			warnings.push(`${entry.path} ${reason}`);
 			continue;
 		}
 		mounts.push({ source: resolved, destination: containerDestination(absolute) });

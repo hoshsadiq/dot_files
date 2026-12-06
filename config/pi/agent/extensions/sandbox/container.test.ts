@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadSandboxSettings, resolveOnecli, type SandboxSettings } from "./container.ts";
+import { loadSandboxSettings, resolveOnecli, resolveReadOnlyMounts, type SandboxSettings } from "./container.ts";
 
 const PROXY = "http://x:oc_agent_test@host.containers.internal:10255";
 
@@ -108,7 +108,18 @@ test("the credentials live under the container home, never the host home", (t) =
 	const { env } = agentHome(t);
 	const setup = resolveOnecli(withAgentEnv(env));
 	for (const mount of setup.mounts ?? []) {
-		assert.equal(mount.destination.startsWith(homedir()), false);
 		assert.equal(mount.destination.startsWith("/home/dev/"), true);
+		assert.equal(mount.destination.startsWith(realpathSync(tmpdir())), false);
+	}
+});
+
+// The key that decrypts the vault, and the backups holding a copy of it, are
+// secrets on the same footing as agent.env. A denied path is refused whether or
+// not it exists, so the check does not wait for a file to appear.
+test("the vault key and its backups are never mountable", () => {
+	for (const path of ["~/.config/onecli/stack.env", "~/.config/onecli/backups", "~/.config/onecli"]) {
+		const { mounts, warnings } = resolveReadOnlyMounts([{ path, required: false }]);
+		assert.deepEqual(mounts, [], `${path} was mounted`);
+		assert.match(warnings[0] ?? "", /refused: .*never mounted/, `${path} was not refused`);
 	}
 });

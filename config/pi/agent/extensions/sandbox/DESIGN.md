@@ -68,7 +68,9 @@ Refusals are hard-coded and beat any config entry:
   `~/.config/gcloud`, `~/.config/containers`, `~/.config/sops`, `~/.docker`,
   `~/.netrc`, `~/.npmrc`, `~/.pi/agent`, `~/.cargo/credentials.toml`,
   `~/.terraform.d`, `~/.config/onecli/agent.env` (the gateway certificates
-  beside it are meant to be mounted), `~/.onecli` (the managing key), and the
+  beside it are meant to be mounted), `~/.config/onecli/stack.env` and
+  `~/.config/onecli/backups` (the key that decrypts the vault, and the copies of
+  it beside a database dump), `~/.onecli` (the managing key), and the
   stores of the CLIs the gateway serves: `~/.config/{argocd,gcx,.jira,glab-cli,rclone}`
 - host caches: `~/.cache`, `~/.local/share/mise`, `~/.local/state`,
   `~/Library/Caches`
@@ -257,7 +259,8 @@ to set. Until then the statement above is the accurate one.
 ### The real keys
 
 They live in the gateway's Postgres, encrypted with `SECRET_ENCRYPTION_KEY` from
-`compose/onecli/.env`. Only the gateway decrypts them, at request time. Rotating
+`~/.config/onecli/stack.env`, which `compose/onecli/.env` symlinks to. Only the
+gateway decrypts them, at request time. Rotating
 one is an edit on the item's page: agents use the new value on their next request.
 
 ### One seam, so the stack can move
@@ -297,7 +300,10 @@ fresh machine needs to bootstrap. Nothing here stops a container.
 `NO_PROXY` always carries `localhost`, `127.0.0.1` and `host.containers.internal`,
 whatever the agent file says, and the extension adds them itself. The gateway
 refuses private destinations, so a sandbox call to the OneCLI api on 10256 that
-went through the proxy came back as a refusal that looks like an outage.
+went through the proxy came back as a refusal that looks like an outage. That
+refusal is the default: `GATEWAY_ALLOW_PRIVATE_DESTINATIONS` in the compose file
+can open addresses on purpose, so the exemption belongs in the container's
+environment rather than in an assumption about the gateway.
 
 What a sandbox may reach on the internet is one list,
 `config/onecli/egress-hosts.txt`. Today it is a reachability check:
@@ -322,8 +328,15 @@ branch:
 mise run onecli:autostart install
 ```
 
-The log is `~/Library/Logs/onecli-stack.log`. The job is the second net. The
-preflight in a session is the first, so a stopped stack is started either way.
+The log is `~/Library/Logs/onecli-stack.log`, and its errors are in
+`onecli-stack.err` beside it. The job is the second net. The preflight in a
+session is the first, so a stopped stack is started either way.
+
+This extension and the seam are both loaded from the checkout that
+`install/pi-setup.sh` links into `~/.pi/agent/extensions`, which is
+`~/dot_files`. A branch's copy takes effect only once it reaches that checkout,
+so a session on a fresh branch waits for the merge. When the seam is missing
+there, the refusal says so and names the pull that fixes it.
 
 ### After a reboot, or a podman machine restart
 
