@@ -583,7 +583,9 @@ connect_container_agent() {
 	answer="$(onecli_api tokens create --vault "$vault" --name "$name" --provider docker --json 2>/dev/null)" ||
 		fail "could not mint a connect token on $vault" "$(manual_connect "$name" "$vault")"
 	token="$(printf '%s' "$answer" | jq -r '.connect_token // empty' 2>/dev/null)"
-	url="$(printf '%s' "$answer" | jq -r '.install_command // empty' 2>/dev/null | sed -n 's/^curl -fsSL \([^ ]*\).*/\1/p')"
+	# The first line only: an answer carrying two of them would otherwise leave a
+	# newline in the value, and a pattern that matches a prefix would still pass.
+	url="$(printf '%s' "$answer" | jq -r '.install_command // empty' 2>/dev/null | sed -n 's/^curl -fsSL \([^ ]*\).*/\1/p' | head -1)"
 	answer=""
 	[ -n "$token" ] || fail "the mint answer carried no connect token" "$(manual_connect "$name" "$vault")"
 	[ -n "$url" ] || fail "the mint answer carried no install command" "$(manual_connect "$name" "$vault")"
@@ -594,7 +596,7 @@ connect_container_agent() {
 	# glob would take `http://host:10256@evil.example/x`, which curl reads as
 	# userinfo and connects to evil.example, so the host, the port and the path are
 	# each matched and nothing between them is allowed.
-	if ! [[ "$url" =~ ^https?://host\.containers\.internal:[0-9]+/ ]]; then
+	if ! [[ "$url" =~ ^https?://host\.containers\.internal:[0-9]+/[^[:space:]]*$ ]]; then
 		fail "the install command names $url, not this machine" "$(manual_connect "$name" "$vault")"
 	fi
 	# ONECLI_RUNTIME=docker, because podman writes /run/.containerenv rather than
