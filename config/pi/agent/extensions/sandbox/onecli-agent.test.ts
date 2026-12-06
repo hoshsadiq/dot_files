@@ -54,7 +54,10 @@ function stubOnecli(): string {
 	return `#!/bin/sh
 printf 'onecli %s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
-"agents list --json") printf '%s' "\${STUB_AGENTS:-[]}" ;;
+"agents list --json")
+	[ -z "\${STUB_LIST_FAIL:-}" ] || { printf 'you are not signed in\n' >&2; exit 2; }
+	printf '%s' "\${STUB_AGENTS:-[]}"
+	;;
 "tokens create"*)
 	if [ -n "\${STUB_MINT_FAIL:-}" ]; then printf 'no token\\n' >&2; exit 1; fi
 	printf '%s' '{"connect_token":"oc_connect_secret","install_command":"curl -fsSL http://localhost:10256/v1/install/connect | sh -s -- oc_connect_secret"}'
@@ -150,6 +153,28 @@ test("a connect script that fails refuses", (t) => {
 	const result = f.run("cmd_agent_ensure", { STUB_CONNECT_FAIL: "1" }, ARGS);
 	assert.notEqual(result.code, 0);
 	assert.match(String(answer(result.stdout).detail), /the connect script failed/);
+});
+
+// An unreachable vault is not a vault with no agent in it. A CLI that exits
+// non-zero must name the fix, not abort before it can print one.
+test("a failing agents list refuses and names the manual fix", (t) => {
+	const f = fixture(t);
+	const result = f.run("cmd_agent_ensure", { STUB_LIST_FAIL: "1" }, ARGS);
+	assert.notEqual(result.code, 0);
+	const refused = answer(result.stdout);
+	assert.equal(refused.ok, false);
+	assert.match(String(refused.detail), /could not list the agents/);
+	assert.match(String(refused.fix), /onecli login/);
+});
+
+test("no vault refuses and names the flag that supplies one", (t) => {
+	const f = fixture(t);
+	const result = f.run("cmd_agent_ensure", {}, ["--container", CONTAINER, "--name", CONTAINER]);
+	assert.notEqual(result.code, 0);
+	const refused = answer(result.stdout);
+	assert.equal(refused.ok, false);
+	assert.match(String(refused.detail), /no vault to register a sandbox against/);
+	assert.match(String(refused.fix), /--vault/);
 });
 
 test("reconcile disconnects the ghosts and leaves every other agent alone", (t) => {

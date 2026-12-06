@@ -512,11 +512,13 @@ onecli_api() { ONECLI_API_HOST="$(api_base)" command onecli "$@"; }
 
 # The vault a sandbox registers against: the one named, else the one this
 # machine's own agent was connected to.
+# Prints the vault, or nothing. A caller running this in a command substitution
+# has to refuse itself: `fail` prints its answer on stdout, and stdout is what the
+# substitution captures, so a refusal raised in here would reach nobody.
 vault_id() {
 	local vault="${1:-${ONECLI_STACK_VAULT:-}}"
 	[ -n "$vault" ] || vault="$(agent_var ONECLI_VAULT_ID)"
-	[ -n "$vault" ] ||
-		fail "no vault to register a sandbox against" "onecli-stack agent-ensure --container <sandbox> --vault <vault id>"
+	[ -n "$vault" ] || return 1
 	printf '%s\n' "$vault"
 }
 
@@ -528,9 +530,13 @@ container_agent_id() {
 		printf "%s" "${ONECLI_AGENT_ID:-}"' 2>/dev/null || true
 }
 
-# The id of a live agent by that name, or nothing.
+# The id of a live agent by that name, or nothing. A CLI that cannot answer is
+# an error rather than an empty list, so a caller cannot mistake an unreachable
+# vault for a vault with no agent in it.
 named_agent_id() {
-	onecli_api agents list --json 2>/dev/null |
+	local listing
+	listing="$(onecli_api agents list --json 2>/dev/null)" || return 1
+	printf '%s' "$listing" |
 		jq -r --arg name "$1" '[.[] | select(.name == $name and .status == "active")][0].id // empty' 2>/dev/null
 }
 
@@ -574,7 +580,8 @@ connect_container_agent() {
 register_container_agent() {
 	local container="$1" name="$2" vault="$3" held active
 	held="$(container_agent_id "$container")"
-	active="$(named_agent_id "$name")"
+	active="$(named_agent_id "$name")" ||
+		fail "could not list the agents on $(api_base), so the vault was never reached" "onecli login, then run this again"
 	if [ -n "$held" ] && [ "$held" = "$active" ]; then
 		REUSED=1
 		return 0
@@ -602,7 +609,8 @@ cmd_agent_ensure() {
 		fail "no container named $CONTAINER" "podman ps -a --filter label=pi-sbx.repo, to see the sandboxes that exist"
 	local name="${AGENT_NAME:-$CONTAINER}" vault
 	valid_value "$name" || fail "$name is not a usable agent name: letters, digits, dot, dash and underscore only"
-	vault="$(vault_id "$VAULT_ARG")"
+	vault="$(vault_id "$VAULT_ARG")" ||
+		fail "no vault to register a sandbox against" "onecli-stack agent-ensure --container <sandbox> --vault <vault id>"
 	# Two sessions provisioning one worktree start together, and a mint is short,
 	# so one lock covers it and they cannot make two agents for one container.
 	with_lock register_container_agent "$CONTAINER" "$name" "$vault"

@@ -70,20 +70,27 @@ const AGENT_ENV = `${CONTAINER_HOME}/.config/onecli/agent.env`;
 const NO_PROXY_HOSTS = "localhost,127.0.0.1,host.containers.internal,host.docker.internal";
 
 /**
- * Runs inside the container: $1 is the pid file, $2 the command. The agent's
- * environment is sourced here because the connect script writes it after the
- * container exists, so creation cannot fix it, and `podman exec` runs no login
- * shell that would read the profile line the script adds.
+ * What every command in the container starts from: the file the connect script
+ * writes, plus the host exclusions this machine needs. It cannot be fixed at
+ * creation, because the credential does not exist then, and `podman exec` runs no
+ * login shell that would read the profile line the script adds. A container that
+ * has lost the file refuses, rather than running commands with no gateway.
+ * `$0` is the container's name wherever this runs.
  */
+const AGENT_ENV_SETUP = `[ -r "${AGENT_ENV}" ] || {
+	printf 'the sandbox lost its OneCLI agent: %s is gone. Run podman rm -f %s, then restart the pi session.\\n' "${AGENT_ENV}" "$0" >&2
+	exit 1
+}
+. "${AGENT_ENV}"
+for host in localhost 127.0.0.1 host.containers.internal host.docker.internal; do
+	case ",$NO_PROXY," in *",$host,"*) ;; *) NO_PROXY="\${NO_PROXY:+\${NO_PROXY},}$host" ;; esac
+done
+no_proxy="$NO_PROXY"`;
+
+/** Runs in the container: $1 is the pid file, $2 the command, $0 the container name. */
 const WRAPPER = `printf '%s\\n' "$$" > "$1"
 trap 'rm -f "$1"' EXIT
-if [ -r "${AGENT_ENV}" ]; then
-	. "${AGENT_ENV}"
-	for host in localhost 127.0.0.1 host.containers.internal host.docker.internal; do
-		case ",$NO_PROXY," in *",$host,"*) ;; *) NO_PROXY="\${NO_PROXY:+\${NO_PROXY},}$host" ;; esac
-	done
-	no_proxy="$NO_PROXY"
-fi
+${AGENT_ENV_SETUP}
 bash -c "$2" &
 child=$!
 { wait "$child"; } 2>/dev/null
@@ -654,7 +661,16 @@ interface MiseTool {
  * belong to the host and are not drilled into a per-repo volume.
  */
 export async function workspaceTools(names: SandboxNames): Promise<{ wanted: string[]; warning?: string }> {
-	const listing = await podman(["exec", "--workdir", names.workspace, names.container, "mise", "ls", "--current", "--json"]);
+	const listing = await podman([
+		"exec",
+		"--workdir",
+		names.workspace,
+		names.container,
+		"bash",
+		"-c",
+		`${AGENT_ENV_SETUP}\nexec mise ls --current --json`,
+		names.container,
+	]);
 	if (listing.code !== 0) {
 		return { wanted: [], warning: `mise ls failed, no tools installed: ${firstLine(listing.stderr)}` };
 	}
@@ -684,8 +700,21 @@ async function runMiseInstall(names: SandboxNames, extra: string[]): Promise<str
 	// work needs without editing the host's shared tool pins.
 	const all = [...new Set([...wanted, ...extra])];
 	if (all.length === 0) return [];
+	// Through the same environment as a bash call: a repo may pull from a registry
+	// the gateway is the only way out to, and provisioning must not be the one
+	// command that bypasses it.
 	const result = await podman(
-		["exec", "--workdir", names.workspace, names.container, "mise", "install", "--yes", "--", ...all],
+		[
+			"exec",
+			"--workdir",
+			names.workspace,
+			names.container,
+			"bash",
+			"-c",
+			`${AGENT_ENV_SETUP}\nexec mise install --yes -- "$@"`,
+			names.container,
+			...all,
+		],
 		30 * 60 * 1000,
 	);
 	if (result.code === 0) return [];
@@ -788,7 +817,7 @@ export function createSandboxBashOperations(names: SandboxNames): BashOperations
 			// setsid gives the command its own process group so a cancelled call can be
 			// killed whole. The wrapper runs the command as a child and waits on it with
 			// stderr dropped, so a signal death reports 128 + signal quietly.
-			args.push(names.container, "setsid", "--wait", "bash", "-c", WRAPPER, "pi-sbx", pidFile, command);
+			args.push(names.container, "setsid", "--wait", "bash", "-c", WRAPPER, names.container, pidFile, command);
 
 			return new Promise((resolvePromise, rejectPromise) => {
 				const child = spawn("podman", args, { stdio: ["ignore", "pipe", "pipe"] });
