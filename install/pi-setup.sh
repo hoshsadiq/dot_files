@@ -56,7 +56,6 @@ else
 fi
 
 pi install npm:pi-auto-router
-pi install npm:@gotgenes/pi-anthropic-auth
 pi install npm:pi-subagents
 pi install npm:pi-web-access
 pi install npm:pi-mcp-adapter
@@ -69,10 +68,24 @@ pi install npm:@vanillagreen/pi-qol
 pi install npm:@sting8k/pi-droid-styling
 pi install npm:pi-vimotion
 
+# The fleet inspector writes child transcripts without their reasoning and gives
+# the transcript no keys of its own, so a lane reads as tool calls only. Patch it
+# after every install: the package ships unminified src, and a version bump that
+# moves these lines makes the patch fail loudly instead of half-applying.
+if ! patch -p1 --forward --dry-run -s -d "$PI_DIR/agent/npm/node_modules/pi-subagents" \
+     < "$DOT_FILES/install/patches/pi-subagents-transcript.patch" >/dev/null 2>&1; then
+  echo "warn: pi-subagents transcript patch no longer applies; the fleet inspector will hide reasoning" >&2
+else
+  patch -p1 --forward -s -d "$PI_DIR/agent/npm/node_modules/pi-subagents" \
+    < "$DOT_FILES/install/patches/pi-subagents-transcript.patch"
+fi
+
 ln -sfn "$PI_CONFIG/agent/extensions/provider-whitelist" "$PI_DIR/agent/extensions/provider-whitelist"
-# Blocks the first edit to a file a skill claims via metadata.auto-load until
-# that skill has been loaded.
+# Blocks the first edit to a file, or the first run of a command, that a skill
+# claims via metadata.auto-load until that skill has been loaded.
 ln -sfn "$PI_CONFIG/agent/extensions/skill-guard" "$PI_DIR/agent/extensions/skill-guard"
+# Rejects subagent launches without a task and tells the model how to retry.
+ln -sfn "$PI_CONFIG/agent/extensions/subagent-guard" "$PI_DIR/agent/extensions/subagent-guard"
 # The prose lint CLI and the prose guard are one script: dot_files/bin/prose-lint.ts.
 ln -sfn "$DOT_FILES/bin/prose-lint.ts" "$PI_DIR/agent/extensions/prose-guard.ts"
 # Same again for complexity: the CLI, and the post-write warning, are one file.
