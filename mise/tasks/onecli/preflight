@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run the credential chain a pi session runs before it provisions a sandbox"
+#MISE description="Run the stack half of the chain a pi session runs before it provisions a sandbox"
 
 set -Eeuo pipefail
 

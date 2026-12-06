@@ -50,4 +50,8 @@ podman volume ls -q --filter dangling=true --filter name=pi-sbx | while read -r 
 	printf 'removing volume %s\n' "$volume"
 	podman volume rm "$volume" >/dev/null
 done
+# An agent outlives its container, so this is where the ones whose container is
+# gone are disconnected. It also covers a container removed by hand.
+./bin/onecli-stack agent-reconcile ||
+	printf 'some sandbox agents may still be listed; run: bin/onecli-stack agent-reconcile\n' >&2
 """

@@ -67,8 +67,8 @@ Refusals are hard-coded and beat any config entry:
 - credentials: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gh`,
   `~/.config/gcloud`, `~/.config/containers`, `~/.config/sops`, `~/.docker`,
   `~/.netrc`, `~/.npmrc`, `~/.pi/agent`, `~/.cargo/credentials.toml`,
-  `~/.terraform.d`, `~/.config/onecli/agent.env` (the gateway certificates
-  beside it are meant to be mounted), `~/.config/onecli/stack.env` and
+  `~/.terraform.d`, `~/.config/onecli/agent.env` (the credential of the agent
+  this machine runs as, which a sandbox never borrows), `~/.config/onecli/stack.env` and
   `~/.config/onecli/backups` (the key that decrypts the vault, and the copies of
   it beside a database dump), `~/.onecli` (the managing key), and the
   stores of the CLIs the gateway serves: `~/.config/{argocd,gcx,.jira,glab-cli,rclone}`
@@ -103,11 +103,12 @@ otherwise count guest vCPUs and see the whole machine.
 ## Lifecycle
 
 `ensureSandbox` creates the container when it is missing, starts it when it is
-stopped, then installs tools. It runs once per session, and a second agent in the
-same repo reuses the running container. Creation and `mise install` share a
-host-side lock file keyed by repo path, so two sessions starting together cannot
-race on a container name or write one volume at once. macOS ships no `flock(1)`,
-so the lock is an exclusive create holding a pid.
+stopped, registers its agent, then installs tools. It runs once per session, and
+a second agent in the same repo reuses the running container and its agent.
+Creation, registration and `mise install` share a host-side lock file keyed by
+repo path, so two sessions starting together cannot race on a container name,
+mint two agents, or write one volume at once. macOS ships no `flock(1)`, so the
+lock is an exclusive create holding a pid.
 
 A bash call never restarts a container. A stopped container produces an error
 that says nothing ran on the host.
@@ -124,8 +125,9 @@ An existing container is reused as it is, so a changed limit or mount needs
 `mise run sandbox:prune`, then a new session.
 
 `mise run sandbox:prune` removes exited sandbox containers and volumes no
-container uses, and never the shared `pi-sbx-cache`. Session shutdown leaves the
-container alone, so a child session cannot remove its parent's.
+container uses, disconnects the agents whose containers are gone, and never the
+shared `pi-sbx-cache`. Session shutdown leaves the container alone, so a child
+session cannot remove its parent's.
 
 ## Children
 
@@ -180,19 +182,59 @@ The gateway publishes port 10255. A container reaches it at
 which the host reads as loopback and a container reads by the same name.
 
 An agent is one row in the gateway's database, minted from the managing key that
-`onecli login` saves. The connect script turns that agent's credential into
-`~/.config/onecli/agent.env` plus two certificates, and the extension reads that
-file at container creation.
+`onecli login` saves. Each sandbox mints its own, so no two sandboxes share an
+identity and revoking one leaves the others working.
+
+### One agent per sandbox, named after its container
+
+The agent is called `pi-sbx-<dirname>-<hash>`, the same string `podman ps`
+shows, so `onecli agents list` reads like the container list and a container can
+be traced to its agent by name alone.
+
+`bin/onecli-stack agent-ensure` mints a connect token on the host, then runs the
+connect script inside the container with `podman exec`. The script writes
+`~/.config/onecli/agent.env` and two certificates into the container's own home,
+so no credential file is mounted from the host any more.
+
+Registration is part of `ensureSandbox`. It runs inside the same per-repo lock,
+after the container is up and before `mise install`, and a bash call waits on
+that promise, so no command can precede it. A failure refuses bash and names the
+command that fixes it by hand, because an agent minted late answers 401.
+
+Three details make it work:
+
+- The container is created with `--add-host host.docker.internal:host-gateway`.
+  The connect script carries this machine's loopback address and rewrites it to
+  that name only when the container can resolve it.
+- The script runs with `ONECLI_RUNTIME=docker`. Podman writes
+  `/run/.containerenv` rather than `/.dockerenv`, so the script would otherwise
+  read the container as a server, keep its api on loopback, and fetch nothing.
+- The token reaches the script on standard input, so it is never in `ps`, a log
+  or a file.
+
+A container that already holds its agent keeps it. `agent-ensure` reuses the
+identity whose id matches the file in the container, and two sessions starting
+together are serialised by the lock, so one container never ends up with two
+agents. A revoked agent is replaced on the next session, because its id no
+longer appears in the list.
+
+### Removal
+
+An agent outlives its container. `mise run sandbox:prune` runs
+`bin/onecli-stack agent-reconcile` after its removals: every `pi-sbx-*` agent
+whose container no longer exists is disconnected, and an agent this machine did
+not mint, such as `pi-sandbox`, is left alone. A container removed by hand is
+caught by the same pass.
 
 ### What the sandbox gets
 
-The gateway is container environment, set once at `podman create`, derived from
-that file:
+The gateway is the container's own environment, written by the connect script
+and read by the exec wrapper before each command runs:
 
 | Variable | Value |
 | --- | --- |
 | `HTTPS_PROXY`, `HTTP_PROXY`, and their lowercase twins | the gateway URL carrying this agent's credential |
-| `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PGSSLROOTCERT` | the gateway CA bundle, mounted read-only |
+| `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PGSSLROOTCERT` | the gateway CA bundle, written in the container |
 | `NODE_EXTRA_CA_CERTS` | the gateway's own CA, because node ignores `SSL_CERT_FILE` |
 | `ONECLI_API_HOST` | the API by the name a container resolves |
 | `GH_TOKEN`, `GITLAB_TOKEN`, `JIRA_API_TOKEN`, `ARGOCD_AUTH_TOKEN` | `injected-by-proxy` |
@@ -202,8 +244,9 @@ the gateway replaces whatever they send, so those values are flags. git needs
 nothing at all: the header is added before the first request, so git is never
 challenged and no credential helper runs.
 
-The certificates are resolved on the host and mounted at their shape under
-`/home/dev`.
+The certificates live under `/home/dev/.config/onecli`, written by the connect
+script itself. The wrapper adds `host.containers.internal` to `NO_PROXY`, which
+the script does not name and the stack's own probes need.
 
 Three consequences follow from intercepting everything:
 
@@ -213,9 +256,9 @@ Three consequences follow from intercepting everything:
 - A client that honours none of those variables fails closed rather than
   connecting directly, which is the right direction but looks like an outage.
 
-The environment is set at creation, so a minted agent or a rotated certificate
-needs the container recreated. Nothing is emitted unless both certificates mount,
-and a container that predates the mounts is left without the gateway and told why.
+A container created before the `host.docker.internal` alias existed cannot get
+one, so it refuses bash and names the removal that replaces it. The certificates
+need no recreation: the next session rewrites them.
 
 ### Injection is per item, not per scheme in this repo
 
@@ -285,15 +328,17 @@ be fixed:
 2. The stack answers. The gateway's own health endpoint is asked first, so a
    healthy machine pays one local request and no container change. The stack is
    started only when that probe fails, behind a lock two sessions share.
-3. `~/.config/onecli/agent.env` and both certificates are there, and the file
-   carries a proxy URL.
+3. The container is created, and the agent it will use is registered: minted on
+   the host with the managing key, then connected inside the container.
 4. The container that was just created can reach the gateway at
    `host.containers.internal:10255`.
 
 A failure at any step refuses bash and names the piece and the command that
-fixes it by hand. A session whose `agent.env` is absent has no credential path
-to verify, so it keeps the warning and runs without the gateway, which is what a
-fresh machine needs to bootstrap. Nothing here stops a container.
+fixes it by hand. Nothing here stops a container.
+
+A machine that has never run `onecli login` cannot mint, so its sandboxes refuse
+bash until it does. That is the trade: no sandbox runs on an identity the
+operator cannot revoke.
 
 ### Reaching this machine is not egress
 
@@ -409,14 +454,16 @@ Build the image once before the first session, otherwise bash refuses because
 
 - `mise run sandbox:build` builds the image named in `config.json`
 - `mise run sandbox:stats` shows memory, cpu and pids per sandbox container
-- `mise run sandbox:prune` removes exited containers and dangling sandbox volumes
+- `mise run sandbox:prune` removes exited containers and dangling sandbox volumes, and disconnects the agents left behind
 - `mise run onecli:env` writes the secrets file once, and never after a vault exists
 - `mise run onecli:adopt` rebuilds it from a running stack, for when it is lost
 - `mise run onecli:up` starts the stack and returns once the gateway answers
 - `mise run onecli:apply` makes the running stack match the pinned version
 - `mise run onecli:pin <version>` moves the pin without touching the stack
 - `mise run onecli:down` stops it, which leaves every sandbox without https
-- `mise run onecli:preflight` runs, by hand, the chain a session runs
+- `mise run onecli:preflight` runs, by hand, the stack half of the chain a session runs
+- `bin/onecli-stack agent-ensure --container <name> [--vault <id>]` registers one sandbox's agent, or reuses the one it holds
+- `bin/onecli-stack agent-reconcile` disconnects every `pi-sbx-*` agent whose container is gone
 - `mise run onecli:status` reports services, health from the host and from a sandbox, egress, and the GitHub app, and exits non-zero when a check fails
 - `mise run onecli:egress` fetches every host in `egress-hosts.txt` from a sandbox
 - `mise run onecli:version` shows the pinned version and the one the gateway reports
