@@ -13,11 +13,10 @@ path-add "$HOME/.local/bin"
 path-add "$HOME/.cargo/bin"
 path-add "$HOME/workspace/dev/bin"
 
-# Force Homebrew to win over system bins. zim-mise caches a frozen PATH snapshot
-# (~/.config/zim/modules/zim-mise/mise-activate.zsh) and re-exports it during
-# zim init, which clobbers the ordering set by ~/.zprofile's brew shellenv and
-# leaves /opt/homebrew/bin sitting after /bin. Force the prepend here, after
-# every other PATH mutation has run.
+# Force Homebrew to win over system bins. mise activation (zshrc.d/002-mise.zsh)
+# re-exports a frozen PATH snapshot, which clobbers the ordering set by
+# ~/.zprofile's brew shellenv and leaves /opt/homebrew/bin sitting after /bin.
+# Force the prepend here, after every other PATH mutation has run.
 if [[ -d /opt/homebrew/bin ]]; then
   path-rm /opt/homebrew/bin
   path-rm /opt/homebrew/sbin

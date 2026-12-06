@@ -32,7 +32,7 @@ __load_mise_extras() {
   command -v mise &>/dev/null || return 0
   [[ -o interactive ]] || return 0
   (( ${+functions[compdef]} )) || return 0
-  zmodload -F zsh/stat b:zstat 2>/dev/null
+  zmodload -F zsh/stat b:zstat 2>/dev/null || return 0
 
   mise_data_dir="${MISE_DATA_DIR:-${HOME}/.local/share/mise}"
   installs_dir="${mise_data_dir}/installs"
@@ -52,7 +52,11 @@ __load_mise_extras() {
     tool="${rel%%/*}"
     real="${installs_dir}/${tool}/${${rel#*/}%%/*}"
     if [[ -L "$real" ]]; then
-      target="$(readlink "$real")"
+      # zstat reads the link target in-process. `readlink` is a fork per tool,
+      # and there are enough installs on PATH for that to cost hundreds of ms.
+      local -a link=()
+      zstat -A link +link "$real" 2>/dev/null
+      target="$link[1]"
       [[ "$target" != /* ]] && target="${real:h}/${target}"
       target="${target:a}"
       [[ "$target" == "${installs_dir}/${tool}/"* ]] && real="$target"
