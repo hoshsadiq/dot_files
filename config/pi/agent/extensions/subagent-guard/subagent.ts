@@ -39,15 +39,23 @@ export function findMissingTasks(input: Record<string, unknown>): LaunchProblem[
   return found;
 }
 
+/**
+ * Long task strings are dropped during emission and arrive as no task at all,
+ * so telling the model to retry with the whole instruction reproduces the
+ * failure. Anything past this stays out of the argument.
+ */
+export const TASK_CHAR_LIMIT = 300;
+
 /** Feedback is an instruction to retry, not just a description of the failure. */
 export function retryInstruction(problems: LaunchProblem[]): string {
   const names = [...new Set(problems.map((item) => item.agent))].join(", ");
   const locations = problems.map((item) => item.where).join(", ");
   return (
     `The subagent launch was not started: ${locations} names ${names} but has no non-empty "task". ` +
-    `Retry now with "task" as a TOP-LEVEL argument, not inside "options" and not in "message". ` +
-    `Use this shape: {"agent":"${names}","task":"<the complete instruction>","async":false}. ` +
-    `Replace the placeholder with the goal, relevant files, checks to run, and where to write the result. ` +
-    `Do not launch again without a top-level "task".`
+    `Retry once with "task" as a TOP-LEVEL argument, not inside "options", and keep it under ${TASK_CHAR_LIMIT} characters. ` +
+    `A long task string is dropped before it reaches the tool, so retrying with the full text fails the same way. ` +
+    `Write the instruction to a file first, then launch with: ` +
+    `{"agent":"${names}","task":"Read <path> and do it. Write the result to <path>.","async":true}. ` +
+    `If it is already short, use {"agent":"${names}","task":"<the instruction>","async":false}.`
   );
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { findMissingTasks, retryInstruction } from "./subagent.ts";
+import { findMissingTasks, retryInstruction, TASK_CHAR_LIMIT } from "./subagent.ts";
 
 describe("findMissingTasks", () => {
   it("rejects a missing task", () => {
@@ -41,10 +41,18 @@ describe("findMissingTasks", () => {
 });
 
 describe("retryInstruction", () => {
-  it("tells the agent to retry with the complete task", () => {
+  it("names the top-level argument and the size limit", () => {
     const message = retryInstruction([{ agent: "reviewer", where: "subagent" }]);
-    assert.match(message, /Retry now with "task" as a TOP-LEVEL argument/);
+    assert.match(message, /TOP-LEVEL argument/);
     assert.match(message, /not inside "options"/);
-    assert.match(message, /Do not launch again without a top-level "task"/);
+    assert.match(message, new RegExp(`under ${TASK_CHAR_LIMIT} characters`));
+  });
+
+  // The old advice said to retry with the complete instruction, which is the
+  // text that gets dropped, so the retry failed the same way.
+  it("never asks for the full text in the argument", () => {
+    const message = retryInstruction([{ agent: "reviewer", where: "subagent" }]);
+    assert.doesNotMatch(message, /complete instruction/);
+    assert.match(message, /Write the instruction to a file first/);
   });
 });
