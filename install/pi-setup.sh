@@ -28,6 +28,7 @@ pi install npm:@gotgenes/pi-anthropic-auth
 ln -sfn "$PI_CONFIG/agent/extensions/provider-whitelist" "$PI_DIR/agent/extensions/provider-whitelist"
 ln -sfn "$PI_CONFIG/agent/extensions/sandbox" "$PI_DIR/agent/extensions/sandbox"
 ln -sfn "$PI_CONFIG/agent/extensions/file-policy" "$PI_DIR/agent/extensions/file-policy"
+ln -sfn "$PI_CONFIG/agent/extensions/subagent-task-alias" "$PI_DIR/agent/extensions/subagent-task-alias"
 
 # Override built-in dark/light themes with Catppuccin so pi boots with correct
 # colours (avoids flash of default theme before custom theme loads).
