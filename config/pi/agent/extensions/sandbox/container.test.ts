@@ -1,123 +1,139 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadSandboxSettings, resolveOnecli, resolveReadOnlyMounts, type SandboxSettings } from "./container.ts";
+import {
+	ensureSandbox,
+	loadSandboxSettings,
+	resolveReadOnlyMounts,
+	type Provisioning,
+	type SandboxSettings,
+	sandboxNames,
+} from "./container.ts";
+import { agentEnsureArgs } from "./onecli-preflight.ts";
 
-const PROXY = "http://x:oc_agent_test@host.containers.internal:10255";
-
-function agentHome(t: { after: (fn: () => void) => void }): { env: string; ca: string; bundle: string } {
-	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-onecli-"));
+/** A podman that answers only what provisioning asks before the first command. */
+function stubPodman(t: { after: (fn: () => void) => void }): { calls: () => string[] } {
+	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-podman-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const ca = join(dir, "gateway-ca.pem");
-	const bundle = join(dir, "ca-bundle.pem");
-	for (const path of [ca, bundle]) writeFileSync(path, "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n");
-	const env = join(dir, "agent.env");
+	const log = join(dir, "calls.log");
 	writeFileSync(
-		env,
-		[
-			`export HTTPS_PROXY='${PROXY}'`,
-			`export SSL_CERT_FILE='${bundle}'`,
-			`export NODE_EXTRA_CA_CERTS='${ca}'`,
-			"export ONECLI_API_HOST='http://localhost:10256'",
-			"export NO_PROXY='localhost,127.0.0.1'",
-		].join("\n"),
+		join(dir, "podman"),
+		`#!/bin/sh
+printf '%s\\n' "$*" >> "${log}"
+case "$*" in
+*"container exists"*) exit 0 ;;
+*"State.Running"*) echo true; exit 0 ;;
+*ExtraHosts*) if [ -n "\${STUB_ALIASES:-}" ]; then cat "$STUB_ALIASES"; else echo '["host.docker.internal:host-gateway"]'; fi; exit 0 ;;
+*"mise ls"*) echo "{}"; exit 0 ;;
+esac
+exit 0
+`,
 	);
-	return { env, ca, bundle };
+	chmodSync(join(dir, "podman"), 0o755);
+	const original = process.env.PATH;
+	process.env.PATH = `${dir}:${original ?? ""}`;
+	t.after(() => {
+		process.env.PATH = original;
+	});
+	const calls = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+	return { calls };
 }
 
-function withAgentEnv(agentEnv: string): SandboxSettings {
-	return { ...loadSandboxSettings(process.cwd()), onecli: { agentEnv } };
-}
-
-test("the shipped config names the agent's env file", () => {
-	const settings = loadSandboxSettings(process.cwd());
-	assert.ok(settings.onecli);
-	assert.match(settings.onecli.agentEnv, /onecli\/agent\.env$/);
-});
-
-test("no onecli block means no environment and no mount", () => {
-	assert.deepEqual(resolveOnecli({ ...loadSandboxSettings(process.cwd()), onecli: undefined }), {});
-});
-
-test("a complete agent.env yields the proxy environment and both certificate mounts", (t) => {
-	const { env, ca, bundle } = agentHome(t);
-	const setup = resolveOnecli(withAgentEnv(env));
-	assert.equal(setup.warning, undefined);
-	assert.equal(setup.env?.HTTPS_PROXY, PROXY);
-	assert.equal(setup.env?.GIT_SSL_CAINFO, setup.env?.SSL_CERT_FILE);
-	assert.match(setup.env?.SSL_CERT_FILE ?? "", /^\/home\/dev\//);
-	assert.match(setup.env?.NODE_EXTRA_CA_CERTS ?? "", /gateway-ca\.pem$/);
-	assert.equal(setup.mounts?.length, 2);
-	assert.deepEqual(
-		setup.mounts?.map((mount) => mount.source).sort(),
-		[realpathSync(bundle), realpathSync(ca)].sort(),
-	);
-});
-
-test("the API address is rewritten to the name a container resolves", (t) => {
-	const { env } = agentHome(t);
-	const setup = resolveOnecli(withAgentEnv(env));
-	assert.equal(setup.env?.ONECLI_API_HOST, "http://host.containers.internal:10256");
-});
-
-// Proxying a call to this machine hands it to a gateway that refuses private
-// destinations, so the address that call uses has to be excluded by name.
-test("this machine is never proxied, whichever agent file wrote NO_PROXY", (t) => {
-	const { env } = agentHome(t);
-	const setup = resolveOnecli(withAgentEnv(env));
-	for (const value of [setup.env?.NO_PROXY ?? "", setup.env?.no_proxy ?? ""]) {
-		assert.equal(value.split(",").includes("host.containers.internal"), true);
-		assert.equal(value.split(",").includes("localhost"), true);
-	}
-});
-
-test("a NO_PROXY entry the file already carried survives the merge", (t) => {
-	const { env } = agentHome(t);
-	writeFileSync(env, `${readFileSync(env, "utf8")}export NO_PROXY='localhost,127.0.0.1,.corp.example'\n`);
-	const setup = resolveOnecli(withAgentEnv(env));
-	assert.equal(setup.env?.NO_PROXY?.split(",").includes(".corp.example"), true);
-});
-
-test("an absent agent.env withholds the whole gateway", (t) => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-noenv-"));
+function workspaces(t: { after: (fn: () => void) => void }): string {
+	const dir = mkdtempSync(join(tmpdir(), "pi-sbx-agents-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const setup = resolveOnecli(withAgentEnv(join(dir, "agent.env")));
-	assert.equal(setup.env, undefined);
-	assert.match(setup.warning ?? "", /agent\.env does not exist/);
+	return dir;
+}
+
+function settingsWith(vault: string | undefined): SandboxSettings {
+	return { ...loadSandboxSettings(process.cwd()), onecli: vault === undefined ? undefined : { vault } };
+}
+
+test("the shipped config names the vault a sandbox agent registers against", () => {
+	const settings = loadSandboxSettings(process.cwd());
+	assert.equal(settings.onecli?.vault, "tvxenjfgwfjxlgsj");
 });
 
-test("an agent.env without a proxy URL withholds the gateway", (t) => {
-	const { env } = agentHome(t);
-	writeFileSync(env, "export NO_PROXY='localhost'\n");
-	const setup = resolveOnecli(withAgentEnv(env));
-	assert.equal(setup.env, undefined);
-	assert.match(setup.warning ?? "", /no HTTPS_PROXY/);
+// A repo may lower a limit, never pick the vault: one sandbox borrowing another
+// vault's items is the sharing this change exists to end.
+test("a trusted repo cannot choose the vault", (t) => {
+	const workspace = workspaces(t);
+	mkdirSync(join(workspace, ".pi"), { recursive: true });
+	writeFileSync(join(workspace, ".pi", "sandbox.json"), JSON.stringify({ onecli: { vault: "someone-else" } }));
+	assert.equal(loadSandboxSettings(workspace, { projectTrusted: true }).onecli?.vault, "tvxenjfgwfjxlgsj");
 });
 
-test("a missing certificate withholds the gateway rather than half of it", (t) => {
-	const { env } = agentHome(t);
-	writeFileSync(env, `export HTTPS_PROXY='${PROXY}'\nexport SSL_CERT_FILE='${join(tmpdir(), "absent.pem")}'\n`);
-	const setup = resolveOnecli(withAgentEnv(env));
-	assert.equal(setup.env, undefined);
-	assert.match(setup.warning ?? "", /absent\.pem/);
+test("the agent is named after the container, which is named after the worktree", (t) => {
+	const workspace = workspaces(t);
+	const names = sandboxNames(join(workspace, "onecli-per-sandbox"), settingsWith(undefined));
+	assert.match(names.container, /^pi-sbx-onecli-per-sandbox-[0-9a-f]{8}$/);
+	const args = agentEnsureArgs(names.container, "vault-1");
+	assert.deepEqual(args.slice(0, 2), ["agent-ensure", "--container"]);
+	assert.equal(args[2], names.container);
+	assert.equal(args[4], names.container);
+	assert.notEqual(args[4], "pi-sandbox");
 });
 
-test("the credentials live under the container home, never the host home", (t) => {
-	const { env } = agentHome(t);
-	const setup = resolveOnecli(withAgentEnv(env));
-	for (const mount of setup.mounts ?? []) {
-		assert.equal(mount.destination.startsWith("/home/dev/"), true);
-		assert.equal(mount.destination.startsWith(realpathSync(tmpdir())), false);
-	}
+test("registration runs once the container is up and before the toolchain install", async (t) => {
+	const stub = stubPodman(t);
+	const workspace = workspaces(t);
+	const names = sandboxNames(workspace, settingsWith("vault-1"));
+	const order: string[] = [];
+	const provisioning: Provisioning = {
+		register: async () => {
+			order.push(...stub.calls());
+		},
+	};
+	await ensureSandbox(names, settingsWith("vault-1"), provisioning);
+	assert.equal(order.length > 0, true, "the agent was registered once");
+	assert.doesNotMatch(order.join("\n"), /mise/, "the toolchain install waited on the agent");
+	assert.match(stub.calls().join("\n"), /mise/, "the toolchain install ran once the agent existed");
 });
 
-// The key that decrypts the vault, and the backups holding a copy of it, are
-// secrets on the same footing as agent.env. A denied path is refused whether or
-// not it exists, so the check does not wait for a file to appear.
-test("the vault key and its backups are never mountable", () => {
-	for (const path of ["~/.config/onecli/stack.env", "~/.config/onecli/backups", "~/.config/onecli"]) {
+// A container created before the alias existed cannot be given one, so the only
+// fix is a fresh container, and the refusal has to say so.
+test("a container that predates the host alias refuses, naming the replacement", async (t) => {
+	const stub = stubPodman(t);
+	process.env.STUB_ALIASES = join(workspaces(t), "aliases.json");
+	writeFileSync(process.env.STUB_ALIASES, "[]\n");
+	t.after(() => {
+		delete process.env.STUB_ALIASES;
+	});
+	const names = sandboxNames(workspaces(t), settingsWith("vault-1"));
+	let registered = false;
+	const provisioning: Provisioning = {
+		register: async () => {
+			registered = true;
+		},
+	};
+	await assert.rejects(ensureSandbox(names, settingsWith("vault-1"), provisioning), (error: Error) => {
+		assert.match(error.message, /predates the host alias/);
+		assert.match(error.message, new RegExp(`podman rm -f ${names.container}`));
+		return true;
+	});
+	assert.equal(registered, false, "an agent was minted for a container that cannot use it");
+	assert.doesNotMatch(stub.calls().join("\n"), /mise/);
+});
+
+test("a failed registration refuses, and nothing runs after it", async (t) => {
+	const stub = stubPodman(t);
+	const workspace = workspaces(t);
+	const names = sandboxNames(workspace, settingsWith("vault-1"));
+	const provisioning: Provisioning = {
+		register: async () => {
+			throw new Error("the connect script failed in pi-sbx-x");
+		},
+	};
+	await assert.rejects(ensureSandbox(names, settingsWith("vault-1"), provisioning), /connect script failed/);
+	assert.doesNotMatch(stub.calls().join("\n"), /mise/, "a command ran without an agent");
+});
+
+// The key that decrypts the vault, the backups holding a copy of it, and the
+// host's own agent credential are all secrets, and none of them may be mounted.
+test("the agent's own files are never mountable", () => {
+	for (const path of ["~/.config/onecli/stack.env", "~/.config/onecli/backups", "~/.config/onecli/agent.env"]) {
 		const { mounts, warnings } = resolveReadOnlyMounts([{ path, required: false }]);
 		assert.deepEqual(mounts, [], `${path} was mounted`);
 		assert.match(warnings[0] ?? "", /refused: .*never mounted/, `${path} was not refused`);

@@ -10,7 +10,7 @@
 		"modules": "pi-sbx-modules"
 	},
 	"onecli": {
-		"agentEnv": "~/.config/onecli/agent.env"
+		"vault": "tvxenjfgwfjxlgsj"
 	},
 	"mounts": {
 		"readOnly": ["~/.gitconfig", "~/.config/git/ignore", "~/.config/mise/config.toml", "~/dot_files/bin"]

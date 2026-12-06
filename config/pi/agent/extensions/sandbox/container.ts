@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
@@ -18,16 +18,18 @@ export interface SandboxSettings {
 	onecli?: OneCLISettings;
 }
 
-/** The file the connect script writes: the agent's credential and proxy settings. */
+/** The vault this machine registers every sandbox agent against. */
 export interface OneCLISettings {
-	agentEnv: string;
+	vault: string;
 }
 
-/** What the container needs to reach the gateway, derived from that file. */
-export interface OneCLISetup {
-	env?: Record<string, string>;
-	mounts?: Mount[];
-	warning?: string;
+/** Adjustable seams, so the ordering and the refusal are testable without podman. */
+export interface Provisioning {
+	/**
+	 * Gives this container its own OneCLI agent. Called once the container runs
+	 * and before any toolchain install, and a rejection refuses bash.
+	 */
+	register(names: SandboxNames): Promise<void>;
 }
 
 export interface SandboxNames {
@@ -56,15 +58,36 @@ export interface MountResolution {
 /** The sandbox could not be brought up, so nothing may run. */
 export class SandboxUnavailableError extends Error {}
 
-/** Runs inside the container: $1 is the pid file, $2 the command. */
+const CONTAINER_HOME = "/home/dev";
+/** The agent's credential, proxy settings and certificates, written in the container. */
+const AGENT_ENV = `${CONTAINER_HOME}/.config/onecli/agent.env`;
+/**
+ * Never proxied: the gateway refuses private destinations, so a call to this
+ * machine that went through it comes back as a refusal that looks like an outage.
+ * Both names are here because the connect script addresses the host by one and
+ * the stack's own probes by the other.
+ */
+const NO_PROXY_HOSTS = "localhost,127.0.0.1,host.containers.internal,host.docker.internal";
+
+/**
+ * Runs inside the container: $1 is the pid file, $2 the command. The agent's
+ * environment is sourced here because the connect script writes it after the
+ * container exists, so creation cannot fix it, and `podman exec` runs no login
+ * shell that would read the profile line the script adds.
+ */
 const WRAPPER = `printf '%s\\n' "$$" > "$1"
 trap 'rm -f "$1"' EXIT
+if [ -r "${AGENT_ENV}" ]; then
+	. "${AGENT_ENV}"
+	for host in localhost 127.0.0.1 host.containers.internal host.docker.internal; do
+		case ",$NO_PROXY," in *",$host,"*) ;; *) NO_PROXY="\${NO_PROXY:+\${NO_PROXY},}$host" ;; esac
+	done
+	no_proxy="$NO_PROXY"
+fi
 bash -c "$2" &
 child=$!
 { wait "$child"; } 2>/dev/null
 exit $?`;
-
-const CONTAINER_HOME = "/home/dev";
 /** The operator's own scripts, mounted read-only so `wt` and the rest exist here. */
 const DOTFILES_BIN = `${CONTAINER_HOME}/dot_files/bin`;
 
@@ -185,11 +208,11 @@ function listOf(config: Record<string, unknown>, key: string): string[] {
 function onecliOf(defaults: Record<string, unknown>): OneCLISettings | undefined {
 	const onecli = defaults.onecli;
 	if (onecli === undefined || onecli === null) return undefined;
-	const { agentEnv } = (onecli ?? {}) as Record<string, unknown>;
-	if (typeof agentEnv !== "string" || !agentEnv) {
-		throw new SandboxUnavailableError("sandbox config needs onecli.agentEnv");
+	const { vault } = (onecli ?? {}) as Record<string, unknown>;
+	if (typeof vault !== "string" || !vault) {
+		throw new SandboxUnavailableError("sandbox config needs onecli.vault");
 	}
-	return { agentEnv };
+	return { vault };
 }
 
 function readOverride(workspace: string, projectTrusted: boolean): Record<string, unknown> {
@@ -373,94 +396,6 @@ export function resolveReadOnlyMounts(
 	return { mounts, warnings };
 }
 
-function readAgentEnv(path: string): Record<string, string> | undefined {
-	let text: string;
-	try {
-		const absolute = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
-		text = readFileSync(absolute, "utf8");
-	} catch {
-		return undefined;
-	}
-	const values: Record<string, string> = {};
-	for (const line of text.split("\n")) {
-		const match = /^export ([A-Za-z_][A-Za-z0-9_]*)=(?:'(.*)'|"?(.*?)"?)$/.exec(line.trim());
-		if (match) values[match[1]] = match[2] ?? match[3] ?? "";
-	}
-	return values;
-}
-
-interface Placements {
-	mounts: Mount[];
-	bundle: string;
-	nodeCa: string;
-}
-
-function placeCertificates(values: Record<string, string>): Placements | { warning: string } {
-	const certs = [...new Set([values.SSL_CERT_FILE, values.NODE_EXTRA_CA_CERTS].filter((p): p is string => Boolean(p)))];
-	const { mounts, warnings } = resolveReadOnlyMounts(certs.map((path) => ({ path, required: false })));
-	if (mounts.length !== certs.length) {
-		const reason = warnings[0] ?? "a gateway certificate is missing";
-		return { warning: `${reason}, so nothing in the sandbox has a credential path` };
-	}
-	const placed = new Map(certs.map((path, index) => [path, mounts[index].destination]));
-	const bundle = placed.get(values.SSL_CERT_FILE ?? "") ?? mounts[0].destination;
-	return { mounts, bundle, nodeCa: placed.get(values.NODE_EXTRA_CA_CERTS ?? "") ?? bundle };
-}
-
-/** Point the API address at the host by the name a container can resolve. */
-function containerApiHost(value: string | undefined): string {
-	return (value ?? "").replace(/\/\/(127\.0\.0\.1|localhost)(:|$)/, "//host.containers.internal$2");
-}
-
-function gatewayEnv(values: Record<string, string>, proxy: string, placed: Placements): Record<string, string> {
-	const env: Record<string, string> = {
-		HTTPS_PROXY: proxy,
-		HTTP_PROXY: proxy,
-		https_proxy: proxy,
-		http_proxy: proxy,
-		SSL_CERT_FILE: placed.bundle,
-		CURL_CA_BUNDLE: placed.bundle,
-		REQUESTS_CA_BUNDLE: placed.bundle,
-		GIT_SSL_CAINFO: placed.bundle,
-		PGSSLROOTCERT: placed.bundle,
-		NODE_EXTRA_CA_CERTS: placed.nodeCa,
-		ONECLI_API_HOST: containerApiHost(values.ONECLI_API_HOST),
-	};
-	// The sandbox's calls to this machine must not go through the gateway: the
-	// gateway refuses private destinations, so a proxied call to the OneCLI api
-	// on 10256 comes back as a refusal that looks like an outage.
-	const noProxy = directHosts(values.NO_PROXY);
-	env.NO_PROXY = noProxy;
-	env.no_proxy = noProxy;
-	return env;
-}
-
-/** Everything that must never be proxied, whichever agent file wrote it. */
-function directHosts(configured: string | undefined): string {
-	const hosts = [...(configured ?? "").split(","), "localhost", "127.0.0.1", "host.containers.internal"];
-	return [...new Set(hosts.map((host) => host.trim()).filter(Boolean))].join(",");
-}
-
-/**
- * Everything the container needs to send its traffic through the gateway: the
- * proxy URL carrying the agent's own credential, the certificates to trust, and
- * those certificates mounted where the variables point.
- *
- * Nothing is emitted unless both certificates mount, because a proxy whose CA
- * the client cannot read fails every request it is handed.
- */
-export function resolveOnecli(settings: SandboxSettings): OneCLISetup {
-	const onecli = settings.onecli;
-	if (!onecli) return {};
-	const values = readAgentEnv(onecli.agentEnv);
-	if (!values) return { warning: `${onecli.agentEnv} does not exist, so nothing in the sandbox has a credential path` };
-	const proxy = values.HTTPS_PROXY ?? values.https_proxy;
-	if (!proxy) return { warning: `${onecli.agentEnv} carries no HTTPS_PROXY` };
-	const placed = placeCertificates(values);
-	if ("warning" in placed) return placed;
-	return { env: gatewayEnv(values, proxy, placed), mounts: placed.mounts }; 
-}
-
 function logLines(names: SandboxNames, lines: string[]): void {
 	if (lines.length === 0) return;
 	mkdirSync(dirname(names.logFile), { recursive: true });
@@ -528,7 +463,7 @@ function firstLine(text: string): string {
 	return line ? (line.length > 160 ? `${line.slice(0, 157)}...` : line) : "no output";
 }
 
-function containerEnvironment(names: SandboxNames, settings: SandboxSettings, onecli?: OneCLISetup): string[] {
+function containerEnvironment(names: SandboxNames, settings: SandboxSettings): string[] {
 	const cpus = String(settings.cpus);
 	const env: Record<string, string> = {
 		HOME: CONTAINER_HOME,
@@ -562,11 +497,11 @@ function containerEnvironment(names: SandboxNames, settings: SandboxSettings, on
 		ARGOCD_AUTH_TOKEN: "injected-by-proxy",
 		AWS_ACCESS_KEY_ID: "AKIAIOSFODNN7EXAMPLE",
 		AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+		NO_PROXY: NO_PROXY_HOSTS,
+		no_proxy: NO_PROXY_HOSTS,
 	};
-	// Every https client in the container goes through the gateway, and each one
-	// has to trust the certificate it mints. A client none of these names
-	// covers fails closed rather than leaking a request.
-	if (onecli?.env) Object.assign(env, onecli.env);
+	// The gateway's own settings arrive at run time, not here: the connect script
+	// writes them inside the container once its agent exists.
 	return Object.entries(env).flatMap(([key, value]) => ["--env", `${key}=${value}`]);
 }
 
@@ -586,35 +521,23 @@ async function containerStatus(name: string): Promise<string> {
 }
 
 /**
- * Whether an existing container already carries a mount. A container created
- * before the CA existed keeps its old mounts, so the env that names that CA has
- * to be withheld rather than handed to a command that cannot use it.
+ * The connect script reaches this machine as host.docker.internal, and a
+ * container created before that alias existed carries its own hosts file, which
+ * only a fresh container can replace.
  */
-export async function containerHasMount(name: string, destination: string): Promise<boolean> {
-	const result = await podman(["container", "inspect", "--format", "{{range .Mounts}}{{.Destination}}\n{{end}}", name]);
-	if (result.code !== 0) return false;
-	return result.stdout.split("\n").some((line) => line.trim() === destination);
+export async function agentObstacle(names: SandboxNames): Promise<string | undefined> {
+	const result = await podman(["container", "inspect", "--format", "{{json .HostConfig.ExtraHosts}}", names.container]);
+	if (result.code !== 0) return "could not be inspected, so its agent cannot be reached";
+	return result.stdout.includes("host.docker.internal") ? undefined : "predates the host alias its agent connects through";
 }
 
-export async function onecliObstacle(names: SandboxNames, onecli: OneCLISetup): Promise<string | undefined> {
-	for (const mount of onecli.mounts ?? []) {
-		if (!(await containerHasMount(names.container, mount.destination))) return "predates the gateway certificate mount";
-	}
-	return undefined;
-}
-
-export async function createContainer(
-	names: SandboxNames,
-	settings: SandboxSettings,
-	onecli?: OneCLISetup,
-): Promise<string[]> {
+export async function createContainer(names: SandboxNames, settings: SandboxSettings): Promise<string[]> {
 	const entries = [
 		...settings.mounts.readOnly.map((path) => ({ path, required: false })),
 		...settings.mounts.repoReadOnly.map((path) => ({ path, required: true })),
 		...settings.mounts.credentials.map((path) => ({ path, required: true, credential: true })),
 	];
 	const { mounts, warnings } = resolveReadOnlyMounts(entries);
-	for (const mount of onecli?.mounts ?? []) mounts.push(mount);
 	logLines(names, warnings);
 	mkdirSync(names.scratchDir, { recursive: true, mode: 0o700 });
 	const args = [
@@ -645,6 +568,11 @@ export async function createContainer(
 		`pi-sbx.repo=${names.repo}`,
 		"--label",
 		`pi-sbx.workspace=${names.workspace}`,
+		// The connect script hard-codes this machine's loopback and rewrites it
+		// only when the container can resolve this name, which is how the agent
+		// is given the api it came from.
+		"--add-host",
+		"host.docker.internal:host-gateway",
 		"--volume",
 		`${names.workspace}:${names.workspace}:rw,z`,
 		"--volume",
@@ -663,7 +591,7 @@ export async function createContainer(
 	const gitDir = gitCommonDir(names.workspace);
 	if (gitDir) args.push("--volume", `${gitDir}:${gitDir}:rw,z`);
 	for (const mount of mounts) args.push("--volume", `${mount.source}:${mount.destination}:ro,z`);
-	args.push(...containerEnvironment(names, settings, onecli));
+	args.push(...containerEnvironment(names, settings));
 	args.push(settings.image, "sleep", "infinity");
 	const result = await podman(args, 5 * 60 * 1000);
 	if (result.code !== 0) {
@@ -768,21 +696,35 @@ async function runMiseInstall(names: SandboxNames, extra: string[]): Promise<str
  * Create, start and provision the container, once per session. A container
  * already running for this repo is reused. The lock covers creation too, so two
  * sessions starting together cannot race on one container name.
+ *
+ * The agent is registered here, inside that lock and before the toolchain
+ * install, so nothing the session runs can precede it and two sessions cannot
+ * mint two agents for one container.
  */
 export async function ensureSandbox(
 	names: SandboxNames,
 	settings: SandboxSettings,
-	onecli?: OneCLISetup,
+	provisioning: Provisioning,
 ): Promise<string[]> {
 	return withRepoLock(names.lockFile, async () => {
 		let warnings: string[] = [];
-		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings, onecli);
+		if (!(await containerExists(names.container))) warnings = await createContainer(names, settings);
 		if (!(await containerRunning(names.container))) {
 			const result = await podman(["start", names.container], 2 * 60 * 1000);
 			if (result.code !== 0) {
 				throw new SandboxUnavailableError(`podman start failed for ${names.container}: ${result.stderr.trim()}`);
 			}
 		}
+		// Checked before the mint, because a container that cannot reach this machine
+		// by name can never be given an agent, and the fix is to replace it.
+		const obstacle = await agentObstacle(names);
+		if (obstacle) {
+			throw new SandboxUnavailableError(
+				`sandbox container ${names.container} ${obstacle}, so it cannot register an agent. ` +
+					`Run \`podman rm -f ${names.container}\`, then restart the pi session.`,
+			);
+		}
+		await provisioning.register(names);
 		const installWarnings = await runMiseInstall(names, settings.tools);
 		return [...warnings, ...installWarnings];
 	});
