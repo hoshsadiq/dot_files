@@ -556,9 +556,13 @@ connect_container_agent() {
 	# ONECLI_RUNTIME=docker, because podman writes /run/.containerenv rather than
 	# /.dockerenv: read as a server, the script would keep its api on loopback and
 	# reach nothing, then name a certificate it never fetched.
+	# The script is fetched into a variable, not piped. A pipeline reports the
+	# status of its last command, so a failed fetch leaves sh reading nothing and
+	# exiting 0, with the container looking connected and no credential in it.
 	if ! printf '%s\n' "$token" | podman exec -i --env ONECLI_RUNTIME=docker "$container" sh -c '
 		IFS= read -r token || exit 1
-		curl -fsSL "$1" | sh -s -- "$token"
+		script="$(curl -fsSL "$1")" || exit 1
+		printf "%s\n" "$script" | sh -s -- "$token"
 	' pi-sbx-connect "$url"; then
 		fail "the connect script failed in $container" "$(manual_connect "$name" "$vault")"
 	fi
@@ -582,6 +586,10 @@ register_container_agent() {
 	fi
 	progress "registering $name on vault $vault"
 	connect_container_agent "$container" "$name" "$vault"
+	# An exit code is not proof a credential was written, and the session would
+	# run unauthenticated or on the identity this one meant to replace.
+	[ -n "$(container_agent_id "$container")" ] ||
+		fail "no credential was written in $container" "$(manual_connect "$name" "$vault")"
 	REUSED=0
 }
 

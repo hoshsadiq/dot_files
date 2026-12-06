@@ -33,8 +33,17 @@ function stubPodman(): string {
 	return `#!/bin/sh
 printf 'podman %s\\n' "$*" >>"$STUB_LOG"
 case "$*" in
-*" -i "*) exit 0 ;;
-"exec "*) [ -n "\${STUB_AGENT_ID:-}" ] && printf '%s' "$STUB_AGENT_ID"; exit 0 ;;
+# A connect that works leaves a credential behind, which the next exec reads.
+*" -i "*)
+	[ -z "\${STUB_CONNECT_FAIL:-}" ] || exit 1
+	[ -n "\${STUB_CONNECT_SILENT:-}" ] || printf 'agent-written' >"$STUB_LOG.agent"
+	exit 0
+	;;
+"exec "*)
+	if [ -s "$STUB_LOG.agent" ]; then cat "$STUB_LOG.agent"; exit 0; fi
+	[ -n "\${STUB_AGENT_ID:-}" ] && printf '%s' "$STUB_AGENT_ID"
+	exit 0
+	;;
 "ps -a "*) [ -n "\${STUB_CONTAINERS:-}" ] && printf '%s\\n' "$STUB_CONTAINERS"; exit 0 ;;
 esac
 exit 0
@@ -122,6 +131,25 @@ test("a mint that fails refuses and names the command that fixes it by hand", (t
 	assert.equal(refused.ok, false);
 	assert.match(String(refused.detail), /could not mint a connect token/);
 	assert.match(String(refused.fix), new RegExp(`onecli tokens create --vault vault-1 --name ${CONTAINER} --provider docker`));
+});
+
+// A pipeline reports the status of its last command, so a fetch that fails
+// inside the container used to leave sh reading nothing and exiting 0.
+test("a connect that exits 0 but writes no credential refuses", (t) => {
+	const f = fixture(t);
+	const result = f.run("cmd_agent_ensure", { STUB_CONNECT_SILENT: "1" }, ARGS);
+	assert.notEqual(result.code, 0);
+	const refused = answer(result.stdout);
+	assert.equal(refused.ok, false);
+	assert.match(String(refused.detail), /no credential was written/);
+	assert.match(String(refused.fix), /onecli tokens create/);
+});
+
+test("a connect script that fails refuses", (t) => {
+	const f = fixture(t);
+	const result = f.run("cmd_agent_ensure", { STUB_CONNECT_FAIL: "1" }, ARGS);
+	assert.notEqual(result.code, 0);
+	assert.match(String(answer(result.stdout).detail), /the connect script failed/);
 });
 
 test("reconcile disconnects the ghosts and leaves every other agent alone", (t) => {
