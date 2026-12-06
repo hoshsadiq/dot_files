@@ -13,6 +13,6 @@
 		"agentEnv": "~/.config/onecli/agent.env"
 	},
 	"mounts": {
-		"readOnly": ["~/.gitconfig", "~/.config/git/ignore", "~/.config/mise/config.toml"]
+		"readOnly": ["~/.gitconfig", "~/.config/git/ignore", "~/.config/mise/config.toml", "~/dot_files/bin"]
 	}
 }
