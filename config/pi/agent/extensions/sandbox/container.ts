@@ -763,8 +763,9 @@ export async function ensureSandbox(
 				throw new SandboxUnavailableError(`podman start failed for ${names.container}: ${result.stderr.trim()}`);
 			}
 		}
-		// Checked before the mint, because a container that cannot reach this machine
-		// by name can never be given an agent, and the fix is to replace it.
+		// Checked before the mint, because a container created before this change
+		// still holds the operator's own agent proxy, and only a fresh container
+		// clears it.
 		const obstacle = await agentObstacle(names);
 		if (obstacle) {
 			throw new SandboxUnavailableError(

@@ -52,6 +52,9 @@ podman volume ls -q --filter dangling=true --filter name=pi-sbx | while read -r 
 done
 # An agent outlives its container, so this is where the ones whose container is
 # gone are disconnected. It also covers a container removed by hand.
-./bin/onecli-stack agent-reconcile ||
-	printf 'some sandbox agents may still be listed; run: bin/onecli-stack agent-reconcile\n' >&2
+# A failure here leaves agents behind, so it fails the task rather than printing
+# a line nobody reads. The vault is the one the sandboxes register against.
+vault="$(jq -r '.onecli.vault // empty' config/pi/agent/extensions/sandbox/config.json)"
+./bin/onecli-stack agent-reconcile ${vault:+"--vault" "$vault"} ||
+	{ printf 'could not clear the agents of the removed sandboxes; run: bin/onecli-stack agent-reconcile --vault %s\n' "${vault:-<vault id>}" >&2; exit 1; }
 """

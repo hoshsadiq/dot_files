@@ -18,10 +18,11 @@ const SEAM = "bin/onecli-stack";
 
 /**
  * One agent per container, named after it, so `onecli agents list` and
- * `podman ps` line up and revoking one sandbox leaves the others alone.
+ * `podman ps` line up and revoking one sandbox leaves the others alone. The name
+ * is not passed: the seam takes the container's, so the two cannot drift.
  */
 export function agentEnsureArgs(container: string, vault: string): string[] {
-	return ["agent-ensure", "--container", container, "--name", container, "--vault", vault];
+	return ["agent-ensure", "--container", container, "--vault", vault];
 }
 
 // Above the seam's own worst case (lock 600s + machine 300s + stack 180s), so a

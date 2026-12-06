@@ -47,7 +47,7 @@ Every container is created with:
 
 - `--memory 1g --memory-swap 1g --cpus 1 --pids-limit 512`
 - `--cap-drop ALL --security-opt no-new-privileges`
-- `--tmpfs /tmp:rw,mode=1777`
+- the host scratch directory bind-mounted at `/tmp`
 - `--init`, so pid 1 reaps orphaned children
 - `--userns=keep-id:uid=1000,gid=1000`, so files it writes belong to the host user
 
@@ -125,8 +125,9 @@ signal death reaches the tool as 128 + signal. A command that exits 125 is passe
 through too, because the container state is inspected before 125 is read as a
 dead sandbox.
 
-An existing container is reused as it is, so a changed limit or mount needs
-`mise run sandbox:prune`, then a new session.
+An existing container is reused as it is, so a changed limit or mount needs the
+container replaced. `podman rm -f <container>`, then a new session. Prune removes
+containers that have already exited, which a sandbox left alone has not.
 
 `mise run sandbox:prune` removes exited sandbox containers and volumes no
 container uses, disconnects the agents whose containers are gone, and never the
@@ -264,14 +265,15 @@ Three consequences follow from intercepting everything:
   connecting directly, which is the right direction but looks like an outage.
 
 A container created before this change carries the operator's own agent proxy in
-its creation environment. That is the shared identity this change removes, and no
-wrapper can take it back out of `/proc/1/environ`, so such a container refuses
-bash and names the removal that replaces it.
+its creation environment, the `Config.Env` that `podman inspect` shows. That is
+the shared identity this change removes, and no wrapper can take it back out, so
+such a container refuses bash and names the removal that replaces it.
 
 A reused container keeps the certificates it was given, because registration
 returns before the connect script runs once the identity matches. A rotated
-gateway certificate therefore needs `podman rm -f` and a new session, the same as
-a changed limit or mount.
+gateway certificate therefore needs `podman rm -f` and a new session. Prune is
+not that: it removes containers that have exited, and a sandbox that was simply
+left alone is still running.
 
 ### Injection is per item, not per scheme in this repo
 
@@ -367,6 +369,8 @@ What a sandbox may reach on the internet is one list,
 `config/onecli/egress-hosts.txt`. Today it is a reachability check:
 `mise run onecli:status` fetches every host on it from inside a sandbox, through
 the gateway, so a host that stopped answering fails a check instead of a build.
+Those probes run curl with the container's own `agent.env` sourced, because the
+proxy they are testing lives there and not in the container as it was created.
 The gateway is not an allowlist by its own documentation: a host with no vault
 item is forwarded anonymously. Refusing unlisted hosts needs an allowlisting
 proxy in front of the gateway, and that list is its input.

@@ -71,11 +71,16 @@ test("the agent is named after the container, which is named after the worktree"
 	const workspace = workspaces(t);
 	const names = sandboxNames(join(workspace, "onecli-per-sandbox"), settingsWith(undefined));
 	assert.match(names.container, /^pi-sbx-onecli-per-sandbox-[0-9a-f]{8}$/);
-	const args = agentEnsureArgs(names.container, "vault-1");
-	assert.deepEqual(args.slice(0, 2), ["agent-ensure", "--container"]);
-	assert.equal(args[2], names.container);
-	assert.equal(args[4], names.container);
-	assert.notEqual(args[4], "pi-sandbox");
+	// The seam takes the agent's name from the container, so the two cannot drift
+	// and reconcile can still pair them.
+	assert.deepEqual(agentEnsureArgs(names.container, "vault-1"), [
+		"agent-ensure",
+		"--container",
+		names.container,
+		"--vault",
+		"vault-1",
+	]);
+	assert.notEqual(names.container, "pi-sandbox");
 });
 
 // OneCLI refuses an agent name over 64 characters, so a long worktree name has to

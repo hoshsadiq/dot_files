@@ -131,11 +131,13 @@ export default function (pi: ExtensionAPI) {
 				await gatewayChain(status);
 				const warnings = await ensureSandbox(names, resolved, registration(vault, status));
 				await reachableFrom(names.container, status);
-				await clearGhosts(vault, notify);
 				ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("accent", `Sandbox: ${names.container}`));
 				for (const warning of warnings) notify(`Sandbox: ${warning}`, "warning");
 			})();
 			await preparation;
+			// After the session is usable, so a slow pass cannot hold up the first
+			// command, and a failure is only a warning.
+			void clearGhosts(vault, notify);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			ctx.ui.setStatus("sandbox", ctx.ui.theme.fg("error", "Sandbox: unavailable"));
