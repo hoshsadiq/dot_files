@@ -1,6 +1,6 @@
 {
   "defaultTools": ["+grep", "+find", "+ls"],
-  "defaultModel": "deepseek/deepseek-v4.1-flash-1017",
+  "defaultModel": "deepseek/deepseek-v4.1-flash-1214",
   "defaultProvider": "openrouter",
   "enableInstallTelemetry": false,
   "enabledProviders": [
@@ -21,7 +21,7 @@
     }
   },
   "lastChangelogVersion": "1.5.0",
-  "model": "deepseek/deepseek-v4.1-flash-1017",
+  "model": "deepseek/deepseek-v4.1-flash-1214",
   "packages": [
     "npm:pi-auto-router",
     "npm:@juicesharp/rpiv-todo",

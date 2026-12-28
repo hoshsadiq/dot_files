@@ -3,7 +3,7 @@ name: observer
 description: Read-only discovery agent. Runs a recon pass over the project's surfaces, logs, contracts, and static analysis, and files findings locally. It never edits source and never commits.
 advertise: true
 tools: read, grep, find, ls, bash, edit, write
-model: openrouter/deepseek/deepseek-v4.1-flash-1017
+model: openrouter/deepseek/deepseek-v4.1-flash-1214
 thinking: low
 systemPromptMode: append
 inheritProjectContext: true

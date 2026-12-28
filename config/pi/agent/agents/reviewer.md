@@ -3,7 +3,7 @@ name: reviewer
 description: Code review, quality checks, and plan critique. Security, correctness, edge cases, tests.
 advertise: true
 tools: read, grep, find, ls, bash
-model: openrouter/deepseek/deepseek-v4.1-flash-1017
+model: openrouter/deepseek/deepseek-v4.1-flash-1214
 thinking: xhigh
 systemPromptMode: append
 inheritProjectContext: true

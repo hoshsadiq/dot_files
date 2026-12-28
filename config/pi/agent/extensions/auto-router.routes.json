@@ -29,7 +29,7 @@
       "contextWindow": 200000,
       "maxTokens": 16384,
       "targets": [
-        { "provider": "openrouter", "modelId": "deepseek/deepseek-v4.1-flash-1017", "label": "L1: DeepSeek V4.1 Flash" },
+        { "provider": "openrouter", "modelId": "deepseek/deepseek-v4.1-flash-1214", "label": "L1: DeepSeek V4.1 Flash" },
         { "provider": "openrouter", "modelId": "z-ai/glm-5.3-flash", "label": "L2: GLM-5.3 Flash" }
       ]
     },
@@ -43,7 +43,7 @@
       "contextWindow": 200000,
       "maxTokens": 128000,
       "targets": [
-        { "provider": "openrouter", "modelId": "deepseek/deepseek-v4.1-flash-1017", "label": "L1: DeepSeek V4.1 Flash" },
+        { "provider": "openrouter", "modelId": "deepseek/deepseek-v4.1-flash-1214", "label": "L1: DeepSeek V4.1 Flash" },
         { "provider": "openrouter", "modelId": "moonshotai/kimi-k2.7-code", "label": "L2: Kimi K2.7 Code" }
       ]
     },

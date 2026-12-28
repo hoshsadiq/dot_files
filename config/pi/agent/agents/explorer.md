@@ -3,7 +3,7 @@ name: explorer
 description: Fast codebase reconnaissance. Where is X, how does Y work, which files touch Z.
 advertise: true
 tools: read, grep, find, ls, bash
-model: openrouter/deepseek/deepseek-v4.1-flash-1017
+model: openrouter/deepseek/deepseek-v4.1-flash-1214
 thinking: low
 systemPromptMode: append
 inheritProjectContext: true
