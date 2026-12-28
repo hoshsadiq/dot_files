@@ -3,7 +3,7 @@ name: librarian
 description: External reference lookup. Official docs, library APIs, release notes, upstream source.
 advertise: true
 tools: read, grep, find, ls, bash, web_search, source_check, fetch_content, get_search_content
-model: openrouter/deepseek/deepseek-v4.1-flash-1017
+model: openrouter/deepseek/deepseek-v4.1-flash-1214
 thinking: low
 async: true
 systemPromptMode: append
